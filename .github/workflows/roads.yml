@@ -1,0 +1,38 @@
+name: 道路圖資
+on:
+  schedule:
+    - cron: '23 18 * * 0' # 台灣時間星期一 02:23
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [roads.py, .github/workflows/roads.yml]
+permissions:
+  contents: write
+concurrency: roads
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'osmium>=4,<5'
+      - name: 下載台灣地圖
+        run: |
+          curl -fsSL --retry 5 --retry-delay 30 -o taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          curl -fsSL --retry 5 https://download.geofabrik.de/asia/taiwan-latest.osm.pbf.md5 | awk '{print $1"  taiwan.osm.pbf"}' | md5sum -c
+      - name: 整理
+        run: |
+          curl -fsSL -o last.json https://raw.githubusercontent.com/${{ github.repository }}/roads/roads.json || rm -f last.json
+          python3 roads.py taiwan.osm.pbf out last.json
+      - name: 發布到 roads 分支（只留最新一份，不累積歷史）
+        run: |
+          cd out
+          git init -q -b roads
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .
+          git commit -qm "道路圖資 $(date -u +%F)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" roads

@@ -8,4 +8,6 @@
 
 政府資料依政府資料開放授權條款第 1 版使用。
 
+道路圖資在 `roads` 分支：每週一由 GitHub Actions 執行 `roads.py`，把 Geofabrik 的台灣檔整理成一個約 21 MB 的檔案（© OpenStreetMap 貢獻者，ODbL）。App 先看 `roads.json`，日期較新才下載。
+
 更新方式見 `MAINTENANCE.md`。
