@@ -7,7 +7,7 @@ roads.bin：roads 分支的道路圖資（© OpenStreetMap 貢獻者，ODbL）
 tainan.csv：臺南市政府道路長度面積資訊（data.gov.tw 121007 的第一個檔）
 zip：內政部警政署「傷亡道路交通事故資料」各年度檔（政府資料開放授權條款第 1 版），只用速限、地點、車道、標線欄位
 
-每列：S 路名 緯度 經度 汽車速限 慢車道速限（0 為不知道）；V 為核對過的單向車道數；名稱為 #待轉 的 S 列是有機車待轉區的路口。
+每列：S 路名 緯度 經度 汽車速限 慢車道速限（0 為不知道）；V 為核對過的單向車道數；名稱以 # 開頭的 S 列不是速限：#待轉 為有機車待轉區的路口，#直左 為公告開放機車直接左轉的路口（direct_left.tsv），#三車道 表示這一格適用高雄市「單向三車道以上兩段式左轉」。
 速限只是參考值：同一條路 400 公尺內登記的速限大致一致才寫，互相矛盾的留 0。App 以公告與圖資寫明的為優先。
 """
 import collections as C, csv, gzip, io, math, pickle, re, sys, time, zipfile
@@ -260,6 +260,14 @@ def main(source, tainan, *archives):
         if any(meters(*at, *q) < 40 for q in boxes): continue
         boxes.append(at); put(f'S\t#待轉\t{at[0]:.5f}\t{at[1]:.5f}\t0\t0', *at, .003)
     print('待轉區路口', len(boxes))
+    for l in open(Path(__file__).parent / 'direct_left.tsv', encoding='utf-8'):
+        if l[0] != '#': a, o = map(float, l.split('\t')[:2]); put(f'S\t#直左\t{a:.5f}\t{o:.5f}\t0\t0', a, o, .003)
+    # 高雄市交通局公布的原則：單向三車道以上兩段式左轉。以事故登記的縣市判斷每一格屬於哪裡
+    city = C.defaultdict(C.Counter)
+    for t in acc: city[roads.key(t[0], t[1])][t[3][:3]] += 1
+    wide = [k for k, c in city.items() if c['高雄市'] >= 2 and c['高雄市'] > .9 * sum(c.values())]
+    for k in wide: tiles[k].add('S\t#三車道\t0\t0\t0\t0')
+    print('高雄市', len(wide), '格')
     assert count > 50_000, count
     pack.cells, pack.roads = {k: sorted(v) for k, v in tiles.items()}, count
     data = pack.data(int(time.time() * 1000)); (V / 'limits.bin').write_bytes(data)
