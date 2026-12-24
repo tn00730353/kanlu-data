@@ -8,7 +8,7 @@ tainan.csv：臺南市政府道路長度面積資訊（data.gov.tw 121007 的第
 zip：內政部警政署「傷亡道路交通事故資料」各年度檔（政府資料開放授權條款第 1 版），只用地點、車道、標線欄位
 
 每列：S 路名 緯度 經度 汽車速限 慢車道速限（0 為不知道）；V 為核對過的單向車道數；名稱以 # 開頭的 S 列不是速限：#待轉 為有機車待轉區的路口，#直左 為公告開放機車直接左轉的路口（direct_left.tsv），#兩段 為公告指定兩段式左轉的路口（two_stage.tsv），兩者的汽車速限欄放駛入方向（0 為不分方向）；#禁機車 接路名，為整條禁行機車的路段（moto_ban.tsv），兩個速限欄放行進方向與時段；#三車道 表示這一格適用高雄市、臺北市的「單向三車道以上兩段式左轉」。
-速限只收公告列出的路（臺北市市區道路速限表），不從事故紀錄推算，慢車道速限欄一律為 0（舊版 App 仍會讀這一欄）。
+速限只收公告列出的路（臺北市市區道路速限表、highway_limits.tsv 的省道速限牌），不從事故紀錄推算，慢車道速限欄一律為 0（舊版 App 仍會讀這一欄）。
 """
 import collections as C, csv, io, math, re, sys, time, zipfile
 from multiprocessing import Pool
@@ -178,6 +178,7 @@ def main(source, tainan, *archives):
             for o in (-margin, 0, margin):
                 k = roads.key(lat + a, lon + o)
                 if roads.inside(k): tiles[k].add(line)
+    found += [(f[0], float(f[1]), float(f[2]), int(f[3])) for f in (x.rstrip('\n').split('\t') for x in open(V.parent / 'highway_limits.tsv')) if (int(float(f[1]) * 200), int(float(f[2]) * 200)) not in TP]
     for r in sorted(found):
         label, lat, lon, limit = r
         if not limit: continue
