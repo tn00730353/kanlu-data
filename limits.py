@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""推算路段速限，產生 v1/limits.bin。資料每年更新一次即可。
+"""推算路段速限、核對車道數，產生 v1/limits.bin。資料每年更新一次即可。
 
-python3 limits.py roads.bin 111.zip 112.zip 113.zip 114.zip
+python3 limits.py roads.bin tainan.csv 111.zip 112.zip 113.zip 114.zip
 
 roads.bin：roads 分支的道路圖資（© OpenStreetMap 貢獻者，ODbL）
+tainan.csv：臺南市政府道路長度面積資訊（data.gov.tw 121007 的第一個檔）
 zip：內政部警政署「傷亡道路交通事故資料」各年度檔（政府資料開放授權條款第 1 版），只用速限、地點、車道、標線欄位
 
-每列：S 路名 緯度 經度 汽車速限 慢車道速限（0 為不知道）；V 為圖資與警方紀錄一致的「雙向各一車道」。
-只是參考值：同一條路 400 公尺內登記的速限大致一致才寫，互相矛盾的留 0。App 以公告與圖資寫明的為優先。
+每列：S 路名 緯度 經度 汽車速限 慢車道速限（0 為不知道）；V 為核對過的單向車道數；名稱為 #待轉 的 S 列是有機車待轉區的路口。
+速限只是參考值：同一條路 400 公尺內登記的速限大致一致才寫，互相矛盾的留 0。App 以公告與圖資寫明的為優先。
 """
 import collections as C, csv, gzip, io, math, pickle, re, sys, time, zipfile
 from multiprocessing import Pool
@@ -54,6 +55,17 @@ def accidents(job):
         except ValueError: continue
         # 座標、速限、地點、是否路段中、位置、快慢分隔、車種、年、分向、車道線
         out.append((lat, lon, limit, f[6], f[11] == '單路部分', f[14], f[26] != '未繪設快慢車道分隔線', f[34], int(f[0]), f[23], f[25]))
+    return out
+
+
+def waiting(job):
+    """有號誌的路口、發生在機車待轉區的事故：代表這個路口有待轉區"""
+    path, name = job
+    r = csv.reader(io.TextIOWrapper(zipfile.ZipFile(path).open(name), 'utf-8-sig')); next(r); out = set()
+    for f in r:
+        if len(f) < 51 or f[14].strip() != '機車待轉區' or '號誌' not in f[21] or '無號誌' in f[21]: continue
+        try: out.add((float(f[50]), float(f[49])))
+        except ValueError: pass
     return out
 
 
@@ -135,13 +147,34 @@ def decide(name, lat, lon, kind):
 def work(jobs): return [(label, a, o, *decide(name, a, o, kind)) for label, name, kind, a, o in jobs]
 
 
-def single_lane(name, lat, lon):
-    r = [x for _, x in around(G, name, lat, lon, 250) if x[5]]
-    return len(r) >= 4 and sum(x[11] == '未繪設車道線' for x in r) / len(r) >= .75 and sum(x[10] not in ('無', '中央分向島') for x in r) / len(r) >= .6
+def lane_count(name, lat, lon, f):
+    """@return 每個方向的車道數，無法確定時為 0。
+
+    雙向道路：警方在附近登記有分向線、沒有車道線，就是一邊一車道；圖資寫了別的數字時不採用。
+    臺南市：道路清冊與圖資寫的車道數一致時採用。
+    """
+    total, oneway = int(f[4]), 'o' in f[2]
+    near = [x for _, x in around(G, name, lat, lon, 250)]; r = [x for x in near if x[5]]
+    plain = sum(x[11] == '未繪設車道線' for x in r) / len(r) if r else 0
+    if not oneway and total in (0, 2):
+        if len(r) >= 3 and plain >= .75 and sum(x[10] not in ('無', '中央分向島') for x in r) / len(r) >= .8 and sum(x[7] for x in r) / len(r) <= .2: return 1
+    book = TAINAN.get(name, 0) if near and all(x[4].startswith('臺南市') for x in near) else 0
+    if book and total and book == (total * 2 if oneway else total) and book % 2 == 0: return book // 2
+    return 1 if book == 2 and not oneway and not total and r and plain >= .6 else 0
 
 
-def main(source, *archives):
-    global G, T, TP, NEWEST
+def register(path):
+    """臺南市道路清冊（data.gov.tw 121007）：全市同名路段九成以上長度車道數相同的路，雙向合計"""
+    size = C.defaultdict(C.Counter)
+    for r in csv.DictReader(open(path, encoding='utf-8-sig')):
+        name = norm(r['道路名稱'])
+        if name and '無名' not in name and r['車道類型'] == '雙向' and r['車道數'].isdigit(): size[name][int(r['車道數'])] += float(r['道路長度M'] or 0)
+    return {n: c.most_common(1)[0][0] for n, c in size.items() if c.most_common(1)[0][1] >= .9 * sum(c.values()) > 0}
+
+
+def main(source, tainan, *archives):
+    global G, T, TP, NEWEST, TAINAN
+    TAINAN = register(tainan)
     cells = dict(roads.read(open(source, 'rb').read()))
     with Pool() as p: acc = [t for part in p.imap_unordered(accidents, [(a, n) for a in archives for n in zipfile.ZipFile(a).namelist() if '交通事故資料' in n]) for t in part]
     NEWEST = max(t[8] for t in acc); by = C.defaultdict(list); tp = C.defaultdict(lambda: [0, 0])
@@ -209,22 +242,28 @@ def main(source, *archives):
     checked = C.defaultdict(list)
     for _, lines in roads.read((V / 'marks.bin').read_bytes()):
         for f in (l.split('\t') for l in lines if l[:2] == 'V\t'): checked[f[5]].append((float(f[1]), float(f[2])))
-    single = 0
+    lanes = C.Counter()
     for name, f, p in ways.values():
-        if 'o' in f[2] or f[4] != '2' or f[2][0] in 'MT' or int(f[5]) + int(f[6]) or any(f[7:11]) or f[12] or f[13] or not single_lane(name, *p[len(p) // 2]): continue
-        label = f[0] or f[1]
-        if any(meters(a, o, *q) < 200 for a, o in p for q in checked.get(label, ())): continue
-        single += 1; at = run = 0
+        if int(f[5]) + int(f[6]) or any(f[7:11]) or f[12] or f[13]: continue
+        n = lane_count(name, *p[len(p) // 2], f); label = f[0] or f[1]
+        if not n or any(meters(a, o, *q) < 200 for a, o in p for q in checked.get(label, ())): continue
+        lanes[n, f[4] != '0'] += 1; at = run = 0
         for (a1, o1), (a2, o2) in zip(p, p[1:]):
             size = meters(a1, o1, a2, o2); h = math.degrees(math.atan2((o2 - o1) * math.cos(math.radians(a1)), a2 - a1)) % 360
             while size > 0 and at <= run + size:
                 u = (at - run) / size; a, o = a1 + u * (a2 - a1), o1 + u * (o2 - o1); at += 90
-                for g in (h, (h + 180) % 360): put(f'V\t{a:.5f}\t{o:.5f}\t{g:.0f}\t1\t{label}', a, o, .0006)
+                for g in (h,) if 'o' in f[2] else (h, (h + 180) % 360): put(f'V\t{a:.5f}\t{o:.5f}\t{g:.0f}\t{n}\t{label}', a, o, .0006)
             run += size
+    with Pool() as p: spots = sorted(set().union(*p.imap_unordered(waiting, [(a, n) for a in archives for n in zipfile.ZipFile(a).namelist() if '交通事故資料' in n])))
+    boxes = []
+    for at in spots:
+        if any(meters(*at, *q) < 40 for q in boxes): continue
+        boxes.append(at); put(f'S\t#待轉\t{at[0]:.5f}\t{at[1]:.5f}\t0\t0', *at, .003)
+    print('待轉區路口', len(boxes))
     assert count > 50_000, count
     pack.cells, pack.roads = {k: sorted(v) for k, v in tiles.items()}, count
     data = pack.data(int(time.time() * 1000)); (V / 'limits.bin').write_bytes(data)
-    print('速限', count, '單向一車道', single, len(data), 'bytes')
+    print('速限', count, '車道（單向車道數, 圖資有寫總數）', dict(lanes), len(data), 'bytes')
 
 
 if __name__ == '__main__': main(*sys.argv[1:])

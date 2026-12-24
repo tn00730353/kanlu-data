@@ -31,7 +31,7 @@
 
 ## 路段速限（每年一次）
 
-警政署每年 2、3 月公布前一年的「傷亡道路交通事故資料」。公布後下載最近四個年度的 zip 與 `roads` 分支最新的圖資，執行 `limits.py`（用法寫在檔案開頭），再 `python3 -c "import tools; tools.manifest()"`。`addons.json` 的 `files` 必須維持三個檔案，`limits.bin` 放在 `more`，否則 3.6.3 以前的 App 會停止更新。
+警政署每年 2、3 月公布前一年的「傷亡道路交通事故資料」。公布後下載最近四個年度的 zip 與 `roads` 分支最新的圖資，執行 `limits.py`（用法寫在檔案開頭）；臺南市道路清冊（data.gov.tw 121007）也一起重新下載，再 `python3 -c "import tools; tools.manifest()"`。`addons.json` 的 `files` 必須維持三個檔案，`limits.bin` 放在 `more`，否則 3.6.3 以前的 App 會停止更新。待轉區寫成名稱為 `#待轉`、速限為 0 的 `S` 列，不可改成新的列類型，否則 3.7.0 以前的 App 會讀不到整格資料。
 
 ## 上次查核
 
