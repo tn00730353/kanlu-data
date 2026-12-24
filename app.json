@@ -1,10 +1,12 @@
 {
- "versionCode": 39,
- "versionName": "3.6.3",
- "file": "kualo-3.6.3.apk",
- "size": 56404832,
- "sha256": "72b818f2757f08eea131b73603fa8d956dc47d3a0f1102fa9ab9ffd6333ea367",
+ "versionCode": 40,
+ "versionName": "3.7.0",
+ "file": "kualo-3.7.0.apk",
+ "size": 58147279,
+ "sha256": "ad646b4509cb855092365b58278cff8cfbe6421d2bc1c7bf8715fa3fa5679814",
  "notes": [
-  "音量新增「超大音量」（手機喇叭用）"
+  "更多路段有速限，慢車道和快車道分開",
+  "新增臺北市移動式測速路段",
+  "補上約一千段車道資訊"
  ]
 }
