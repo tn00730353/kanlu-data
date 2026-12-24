@@ -1,12 +1,10 @@
 {
- "versionCode": 38,
- "versionName": "3.6.2",
- "file": "kualo-3.6.2.apk",
- "size": 56404640,
- "sha256": "5b6beacda99e8221b7e1eeb2024a99707892c2a9df4ad425777081da07b7b3b7",
+ "versionCode": 39,
+ "versionName": "3.6.3",
+ "file": "kualo-3.6.3.apk",
+ "size": 56404832,
+ "sha256": "72b818f2757f08eea131b73603fa8d956dc47d3a0f1102fa9ab9ffd6333ea367",
  "notes": [
-  "超級島顯示路段速限",
-  "語音和提示音再加大",
-  "播報時自動調高媒體音量，講完還原"
+  "音量新增「超大音量」（手機喇叭用）"
  ]
 }
