@@ -103,9 +103,11 @@ def around(grid, name, lat, lon, reach):
                 if d <= reach: yield d, r
 
 
-def listed(name, lat, lon):
-    """速限表列出的速限；沒列的不寫。事故紀錄登記的速限常是照填，不拿來推算"""
-    return TAIPEI.get(name, 0) if (int(lat * 200), int(lon * 200)) in TP and not name.startswith(TAIPEI_PART) else 0
+def listed(name, lat, lon, kind):
+    """速限表的速限。表上寫明只列出不是 50 的路，所以沒列的省道與主要道路（P、S）是 50；次要道路與巷弄常有 30、40 的標誌，不寫。
+    事故紀錄登記的速限常是照填，不拿來推算"""
+    if (int(lat * 200), int(lon * 200)) not in TP or name.startswith(TAIPEI_PART): return 0
+    return TAIPEI.get(name, 50 if kind[0] in 'PS' and '巷' not in name else 0)
 
 
 def lane_count(name, lat, lon, f):
@@ -168,7 +170,7 @@ def main(source, tainan, *archives):
         for i in range(n):
             d = (i + .5) * run[-1] / n; j = next((x for x in range(1, len(run)) if run[x] >= d), len(run) - 1); u = (d - run[j - 1]) / max(.01, run[j] - run[j - 1])
             jobs.append((f[0] or f[1], name, f[2], p[j - 1][0] + u * (p[j][0] - p[j - 1][0]), p[j - 1][1] + u * (p[j][1] - p[j - 1][1])))
-    found = [(label, a, o, listed(name, a, o)) for label, name, _, a, o in jobs]
+    found = [(label, a, o, listed(name, a, o, kind)) for label, name, kind, a, o in jobs]
     pack, seen, count = roads.Pack(), C.defaultdict(list), 0; tiles = C.defaultdict(set)
 
     def put(line, lat, lon, margin):
