@@ -178,7 +178,7 @@ def main(source, tainan, *archives):
             for o in (-margin, 0, margin):
                 k = roads.key(lat + a, lon + o)
                 if roads.inside(k): tiles[k].add(line)
-    found += [(f[0], float(f[1]), float(f[2]), int(f[3])) for f in (x.rstrip('\n').split('\t') for x in open(V.parent / 'highway_limits.tsv')) if (int(float(f[1]) * 200), int(float(f[2]) * 200)) not in TP or norm(f[0]) not in TAIPEI and not norm(f[0]).startswith(TAIPEI_PART)]
+    found += [(f[0], float(f[1]), float(f[2]), int(f[3])) for f in (x.rstrip('\n').split('\t') for x in open(V.parent / 'highway_limits.tsv')) if (int(float(f[1]) * 200), int(float(f[2]) * 200)) not in TP or f[3].strip() == '50' and norm(f[0]) not in TAIPEI]
     for r in sorted(found):
         label, lat, lon, limit = r
         if not limit: continue

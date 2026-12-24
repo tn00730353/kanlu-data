@@ -7,7 +7,7 @@ expressway.csv：公路局「快速公路速限」各路段速限表。roads.bin
 
 牌面的速限從牌子開始，到同方向下一面為止；「順向」是里程增加的方向。以下情形一律不寫：
 兩個方向的牌子不一致、與圖資標示不一致、附近警局公告的測速點寫別的速限、牌子是 2018 年以前調查的、離牌子超過 3 公里、
-只給特定車種或匝道、側車道、慢車道、工區的牌子。快速公路的 80 可能只給大貨車，必須與快速公路速限表一致才寫。
+只給特定車種或匝道、側車道、慢車道、工區的牌子，以及它們附近 1.5 公里內數字相同的牌子（備註可能漏寫）。快速公路的 80 可能只給大貨車，必須與快速公路速限表一致才寫。
 """
 import bisect, collections as C, csv, io, math, re, sys
 from pathlib import Path
@@ -17,6 +17,7 @@ from limits import meters, norm, points, refs
 HERE = Path(__file__).parent
 SKIP = re.compile(r'側車道|匝道|環道|迴轉|RAMP|大貨車|聯結車|其他車種|公車|慢車道|機車道|機慢車|工區|施工|臨時|地磅|叉路|岔路|分支|支線|平面|平交道|可變|市府設置|未使用|無設施|營區|醫院|休閒|學區|往台一|外環|\d:00')
 FINE = re.compile(r'快慢車?(?:車道)?分隔島(?:、雙.*)?$|自行車')
+SPECIAL = re.compile(r'大貨車|聯結車|其他車種|公車|慢車道|機車道|機慢車')
 OLDEST, REACH, BACK, POLICE = 2018, 3, 1.5, 1
 
 
@@ -42,13 +43,18 @@ def around(grid, name, la, lo):
 
 class Signs:
     def __init__(self, path):
-        groups, posts = C.defaultdict(lambda: C.defaultdict(set)), C.defaultdict(set)
-        for r in csv.reader(io.StringIO(open(path, 'rb').read().decode('cp950'))):
+        groups, posts, special = C.defaultdict(lambda: C.defaultdict(set)), C.defaultdict(set), C.defaultdict(list)
+        table = list(csv.reader(io.StringIO(open(path, 'rb').read().decode('cp950'))))
+        for r in table:
+            if r[18].isdigit() and SPECIAL.search(r[21]) and not FINE.search(r[21]): special[r[0], int(r[18])].append(km(r[10]))
+        for r in table:
             try: k, la, lo, v = km(r[10]), float(r[9]), float(r[8]), int(r[18])
             except ValueError: continue
             if not (21.8 < la < 25.4 and 120 < lo < 122.1): continue
             posts[r[0]].add((k, la, lo))
             if v not in (20, 25, 30, 40, 50, 60, 70, 80, 90, 100) or SKIP.search(r[21]) and not FINE.search(r[21]): continue
+            # 公車、大貨車、慢車道的牌子有時漏了備註：附近有同數字的這類牌子就不採用
+            if any(abs(k - x) < BACK for x in special[r[0], v]): continue
             for d in ('順向', '逆向') if r[22] == '雙向' else (r[22],): groups[r[0], d][round(k / .03)].add((v, int(r[5][:4]) if r[5][:4].isdigit() else 0))
         # 同一處寫著不同數字，當作不知道
         self.at = {k: sorted((n * .03, next(iter(s))[0] if len({v for v, _ in s}) == 1 else 0, max(y for _, y in s)) for n, s in g.items()) for k, g in groups.items()}
