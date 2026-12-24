@@ -103,11 +103,11 @@ def around(grid, name, lat, lon, reach):
                 if d <= reach: yield d, r
 
 
-def listed(name, lat, lon, kind):
-    """速限表的速限。表上寫明只列出不是 50 的路，所以沒列的省道與主要道路（P、S）是 50；次要道路與巷弄常有 30、40 的標誌，不寫。
+def listed(name, lat, lon):
+    """速限表列出的速限。表上沒列的路不能當作 50：汀州路三段、南京東路六段都沒列，實際有 40 的路段。
     事故紀錄登記的速限常是照填，不拿來推算"""
     if (int(lat * 200), int(lon * 200)) not in TP or name.startswith(TAIPEI_PART): return 0
-    return TAIPEI.get(name, 50 if kind[0] in 'PS' and '巷' not in name else 0)
+    return TAIPEI.get(name, 0)
 
 
 def lane_count(name, lat, lon, f):
@@ -170,7 +170,7 @@ def main(source, tainan, *archives):
         for i in range(n):
             d = (i + .5) * run[-1] / n; j = next((x for x in range(1, len(run)) if run[x] >= d), len(run) - 1); u = (d - run[j - 1]) / max(.01, run[j] - run[j - 1])
             jobs.append((f[0] or f[1], name, f[2], p[j - 1][0] + u * (p[j][0] - p[j - 1][0]), p[j - 1][1] + u * (p[j][1] - p[j - 1][1])))
-    found = [(label, a, o, listed(name, a, o, kind)) for label, name, kind, a, o in jobs]
+    found = [(label, a, o, listed(name, a, o)) for label, name, _, a, o in jobs]
     pack, seen, count = roads.Pack(), C.defaultdict(list), 0; tiles = C.defaultdict(set)
 
     def put(line, lat, lon, margin):
@@ -178,7 +178,7 @@ def main(source, tainan, *archives):
             for o in (-margin, 0, margin):
                 k = roads.key(lat + a, lon + o)
                 if roads.inside(k): tiles[k].add(line)
-    found += [(f[0], float(f[1]), float(f[2]), int(f[3])) for f in (x.rstrip('\n').split('\t') for x in open(V.parent / 'highway_limits.tsv')) if (int(float(f[1]) * 200), int(float(f[2]) * 200)) not in TP]
+    found += [(f[0], float(f[1]), float(f[2]), int(f[3])) for f in (x.rstrip('\n').split('\t') for x in open(V.parent / 'highway_limits.tsv')) if (int(float(f[1]) * 200), int(float(f[2]) * 200)) not in TP or norm(f[0]) not in TAIPEI and not norm(f[0]).startswith(TAIPEI_PART)]
     for r in sorted(found):
         label, lat, lon, limit = r
         if not limit: continue
