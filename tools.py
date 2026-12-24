@@ -16,6 +16,8 @@ from pathlib import Path
 V = Path(__file__).parent / "v1"
 KINDS = ("1", "2", "4", "7", "8", "16")
 FILES = ("extra.bin", "mobile.bin", "marks.bin")
+# App 3.6.3 以前要求 files 剛好是上面三個，後來才加的另外放在 more
+MORE = ("limits.bin",)
 
 
 def load():
@@ -67,8 +69,8 @@ def apply(path):
 
 def manifest():
     old = json.loads((V / "addons.json").read_text())["generatedAt"]
-    sums = {f: hashlib.sha256((V / f).read_bytes()).hexdigest() for f in FILES}
-    (V / "addons.json").write_text(json.dumps({"generatedAt": max(int(time.time() * 1000), old + 1), "files": sums}, indent=1))
+    sums, more = ({f: hashlib.sha256((V / f).read_bytes()).hexdigest() for f in names} for names in (FILES, MORE))
+    (V / "addons.json").write_text(json.dumps({"generatedAt": max(int(time.time() * 1000), old + 1), "files": sums, "more": more}, indent=1))
 
 
 if __name__ == "__main__":
