@@ -81,10 +81,16 @@ def encode(tags, pts):
         la, lo = up(lat * 1e5), up(lon * 1e5)
         line += [str(la - y), str(lo - x)]
         y, x = la, lo
+    # 速限只收單純的數字（公里/小時）；兩個方向不同時寫「前進/後退」。放在最後一欄，沒有時不寫
+    speed = [int(v) if INT.match(v) and 10 <= int(v) <= 110 else 0 for v in (tag('maxspeed:' + d) or tag('maxspeed') for d in ('forward', 'backward'))]
+    if backwards: speed.reverse()
+    limit = [f'{speed[0]}/{speed[1]}' if speed[0] != speed[1] else speed[0]] if any(speed) else []
+    if limit: LIMITED[0] += 1
     return '\t'.join(map(str, [name, ref, t, number('layer') or 0, count('lanes'), count('lanes:forward'), count('lanes:backward'), *turns, *moto,
-                               LINES.index(center), *change, *curbs, ' '.join(line)]))
+                               LINES.index(center), *change, *curbs, ' '.join(line), *limit]))
 
 
+LIMITED = [0]
 LINES = ['UNKNOWN', 'DASHED', 'SOLID', 'SOLID_LEFT', 'SOLID_RIGHT']
 
 
@@ -161,7 +167,7 @@ def main(source, out, last=None):
     os.makedirs(out, exist_ok=True)
     open(f'{out}/{name}', 'wb').write(data)
     json.dump({'version': VERSION, 'date': date, 'file': name, 'sha256': sha, 'size': len(data), 'roads': pack.roads}, open(f'{out}/roads.json', 'w'), indent=1)
-    print(pack.roads, '條', len(pack.cells), '格', len(data), 'bytes', base)
+    print(pack.roads, '條', LIMITED[0], '條有速限', len(pack.cells), '格', len(data), 'bytes', base)
 
 
 if __name__ == '__main__': main(*sys.argv[1:])
