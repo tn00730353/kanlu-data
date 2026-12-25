@@ -6,11 +6,11 @@ python3 aerial.py select roads.bin 結果檔...     挑出前後一致的，寫�
 python3 aerial.py merge               併入 v1/limits.bin
 
 影像：內政部國土測繪中心正射影像（圖磚服務，免申請）。只留判讀結果，不保存、不散布影像；同時最多六個連線。
-scan 可以中斷，再執行一次會接著做；先每隔一處看一次，加 fine 才看全部。需要 numpy、scipy、Pillow、urllib3。
+scan 可以中斷，再執行一次會接著做；先每隔一處看一次，再加 fine 執行一次，只補看還沒有結果的路段，每 40 公尺一處。需要 numpy、scipy、Pillow、urllib3。
 
 只判讀公布資料沒有車道數的路。沿道路每 80 公尺取 60 公尺長的一段，找出實線、4 公尺線段加 6 公尺間距的虛線與黃線；
 兩側都有邊界、中間都是路面才算一條車道，看不清楚的不記。高架下方、隧道、會和旁邊道路混淆的位置不判讀。
-aerial.tsv 每列：路名 緯度 經度 方向 拍攝年 各車道（. 一般 l 慢車道 n 禁行機車）相鄰車道線（s 實線 d 虛線）
+aerial.tsv 每列：路名 緯度 經度 方向 拍攝年（照片上讀不出來時為 1） 各車道（. 一般 l 慢車道 n 禁行機車）相鄰車道線（s 實線 d 虛線）[e：右側白實線外還有一條路肩寬的路面]
 """
 import collections as C, io, json, math, os, struct, sys, tempfile, threading, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -37,7 +37,8 @@ def world(lat, lon):
 NET = urllib3.ProxyManager(os.environ['HTTPS_PROXY'], maxsize=6, block=True, ca_certs=os.environ.get('SSL_CERT_FILE')) if os.environ.get('HTTPS_PROXY') else urllib3.PoolManager(maxsize=6, block=True)
 
 
-def tile(x, y):
+def load_tile(x, y):
+    """不在快取就下載"""
     p = CACHE / f'{LAYER}_{Z}_{x}_{y}.jpg'
     if not p.exists():
         for wait in (1, 4, 15, None):
@@ -49,15 +50,24 @@ def tile(x, y):
                 if wait is None: raise OSError(str(e))
                 time.sleep(wait)
         q = p.with_suffix(f'.{threading.get_ident()}'); q.write_bytes(got.data); q.replace(p)
-    data = p.read_bytes()
+    return p
+
+
+def tile(x, y):
+    data = load_tile(x, y).read_bytes()
     return np.asarray(Image.open(io.BytesIO(data)).convert('RGB')) if data else np.zeros((256, 256, 3), np.uint8)
 
 
-POOL = ThreadPoolExecutor(12)
+def around(px,py,x0,y0,x1,y1):
+    """蓋到這些位置的圖磚"""
+    need=set(zip((px//256).astype(int).ravel()[::40],(py//256).astype(int).ravel()[::40]))|{(int(px[i,j]//256),int(py[i,j]//256)) for i in (0,-1) for j in (0,-1)}
+    # 補齊邊緣
+    need={(i,j) for i in range(x0,x1+2) for j in range(y0,y1+2) if any((i+u,j+v) in need for u in (-1,0,1) for v in (-1,0,1)) and px.min()-2<(i+1)*256 and px.max()+2>i*256 and py.min()-2<(j+1)*256 and py.max()+2>j*256}
+    return need
 
 
-def straighten(pts,start,length,half=16,step=.1):
-    """沿折線 pts（緯經度）從 start 公尺起取 length 公尺，左右各 half 公尺；回傳 [沿線, 橫向(左到右), rgb]"""
+def straighten(pts,start,length,half=16,step=.1,only=False):
+    """沿折線 pts（緯經度）從 start 公尺起取 length 公尺，左右各 half 公尺；回傳 [沿線, 橫向(左到右), rgb]；only 只回傳要用的圖磚"""
     p=np.array(pts); k=111320; c=math.cos(math.radians(p[0,0])); xy=np.stack([(p[:,1]-p[0,1])*k*c,(p[:,0]-p[0,0])*k],1)
     seg=np.hypot(*np.diff(xy,axis=0).T); run=np.r_[0,np.cumsum(seg)]; s=start+np.arange(int(length/step))*step
     x=np.interp(s,run,xy[:,0]); y=np.interp(s,run,xy[:,1])
@@ -65,12 +75,11 @@ def straighten(pts,start,length,half=16,step=.1):
     dx=np.interp(s+6,run,xy[:,0])-np.interp(s-6,run,xy[:,0]); dy=np.interp(s+6,run,xy[:,1])-np.interp(s-6,run,xy[:,1]); d=np.hypot(dx,dy)+1e-9; rx,ry=dy/d,-dx/d
     a=np.arange(-half,half,step); X=x[:,None]+rx[:,None]*a; Y=y[:,None]+ry[:,None]*a
     px,py=world(p[0,0]+Y/k,p[0,1]+X/k/c); x0,y0=int(px.min()//256),int(py.min()//256); x1,y1=int(px.max()//256)+0,int(py.max()//256)+0
-    need=set(zip((px//256).astype(int).ravel()[::40],(py//256).astype(int).ravel()[::40]))|{(int(px[i,j]//256),int(py[i,j]//256)) for i in (0,-1) for j in (0,-1)}
-    # 補齊邊緣
-    need={(i,j) for i in range(x0,x1+2) for j in range(y0,y1+2) if any((i+u,j+v) in need for u in (-1,0,1) for v in (-1,0,1)) and px.min()-2<(i+1)*256 and px.max()+2>i*256 and py.min()-2<(j+1)*256 and py.max()+2>j*256}
+    need=around(px,py,x0,y0,x1,y1)
+    if only: return need
     big=np.zeros(((y1-y0+2)*256,(x1-x0+2)*256,3),np.float32)
-    for (i,j),t in zip(need,POOL.map(lambda q:tile(*q),need)): big[(j-y0)*256:(j-y0+1)*256,(i-x0)*256:(i-x0+1)*256]=t
-    u,v=px-x0*256-.5,py-y0*256-.5; iu,iv=np.floor(u).astype(int).clip(0),np.floor(v).astype(int).clip(0); fu,fv=(u-iu)[...,None],(v-iv)[...,None]
+    for (i,j),t in ((q,tile(*q)) for q in need): big[(j-y0)*256:(j-y0+1)*256,(i-x0)*256:(i-x0+1)*256]=t
+    u,v=px-x0*256-.5,py-y0*256-.5; iu,iv=np.floor(u).astype(int).clip(0),np.floor(v).astype(int).clip(0); fu,fv=(u-iu)[...,None].astype(np.float32),(v-iv)[...,None].astype(np.float32)
     return big[iv,iu]*(1-fu)*(1-fv)+big[iv,iu+1]*fu*(1-fv)+big[iv+1,iu]*(1-fu)*fv+big[iv+1,iu+1]*fu*fv
 
 
@@ -134,6 +143,8 @@ def detect(im):
 
 # 標線 → 本向車道
 NARROW,LO,HI=1.6,2.45,4.6
+SPARE='右邊還有'  # 右側白實線外還有路面：路肩、停車空間或沒畫線的慢車道
+APRON=2.2,4.6  # 這個寬度才當成路肩記下來；更寬的多半是旁邊的空地
 def profile(im,d):
     f=nd.uniform_filter1d(im.astype(np.float32),5,axis=0)[::5]; f=np.stack([move(f[...,c],d[::5]) for c in range(3)],2); return f
 class Road:
@@ -193,7 +204,7 @@ def infer(r,L,p,q,oneway):
     elif oneway and xs[-1]['yellow']: out['why']='黃線在右'
     elif oneway and len(wide)>1 and wide[0]<2.9 and xs[0]['yellow'] and xs[1]['kind']=='s': out['why']='跨分隔島'
     elif oneway and el[0]=='line' and not xs[0]['yellow'] and el[1]>2.2: out['why']='左邊還有'
-    elif er[0]=='line' and lanes[-1]!='l' and er[1]>2.4: out['why']='右邊還有'
+    elif er[0]=='line' and lanes[-1]!='l' and er[1]>2.4: out['why']=SPARE
     elif n>6 or (not oneway and any(l['yellow'] for l in xs[1:-1])): out['why']='太多'
     out['text']=texts(r,xs,er[0]=='edge',el[0]=='edge',n) if not out['why'] else []; out['xs'][0]-=3.4*(el[0]=='edge'); out['xs'][-1]+=3.4*(er[0]=='edge')
     return out
@@ -266,18 +277,20 @@ class Ways:
             at = max(at, d + 14)
         return out
 
-    def jobs(self, kinds, box):
-        south, north, west, east = box
+    def jobs(self, kinds, box, held=None):
+        """held：已採用的結果 {路名: [(緯度, 經度, 方向)]}，有給時只看還沒有結果的地方，每 40 公尺一處"""
+        south, north, west, east = box; step = 40 if held is not None else 80
         for i, (f, p, run) in enumerate(self.ways):
             t = f[2]
             if t[0] not in kinds or 't' in t or 'k' in t or 'n' in t or run[-1] < 36: continue
             if int(f[5]) + int(f[6]) or f[7] or f[8] or f[4] != '0' and t[0] in 'MT': continue
             label = f[0] or f[1]
             for start, end in self.blocks(i):
-                size = 60 if end - start >= 60 else 40 if end - start >= 40 else 36; n = max(1, round((end - start - size) / 80) + 1)
+                size = 60 if end - start >= 60 else 40 if end - start >= 40 else 36; n = max(1, round((end - start - size) / step) + 1)
                 for q in range(n):
                     m = start + size / 2 + (end - start - size) * (q / (n - 1) if n > 1 else .5); a, o, h = self.at(i, m)
                     if not (south <= a < north and west <= o < east) or any(meters(a, o, *c) < 60 for c in self.checks.get(label, ())): continue
+                    if held is not None and all(any(turn(h + back, h2) < 40 and meters(a, o, a2, o2) < 90 for a2, o2, h2 in held.get(label, ())) for back in ((0,) if 'o' in t else (0, 180))): continue
                     side = self.beside(i, a, o, h)
                     if any(up > 0 for _, _, up in side): continue
                     yield dict(name=label, lat=round(a, 5), lon=round(o, 5), way=i, start=m - size / 2, size=size, one='o' in t, head=round(h), total=int(f[4]), off=sorted(round(s, 1) for s, par, _ in side if par), odd=(i, start, q) if q % 2 else None, last=q == n - 1)
@@ -285,11 +298,11 @@ class Ways:
 
 def look(job):
     """一個位置裡所有可能的車道組合；雙向道路兩個方向分開"""
-    im, one = job; out = []
+    *where, one = job; im = straighten(*where).astype(np.uint8); out = []
     for back in (False,) if one else (False, True):
         try: found = groups(im[::-1, ::-1] if back else im, one)
         except (IndexError, ValueError): found = []
-        out.append([[g['lanes'], g['div'], g['text'], g['why'], g['xs'][0], g['xs'][-1], g['yellow']] for g in found])
+        out.append([[g['lanes'], g['div'], g['text'], g['why'], g['xs'][0], g['xs'][-1], g['yellow'], g['rest']] for g in found])
     return out
 
 
@@ -301,12 +314,21 @@ def scan(source, target, *rest):
         if whole != text: target.write_text(whole)
         done = {tuple(l.split('\t')[1:4]) for l in whole.splitlines()[1:]}
     else: target.write_text('\t'.join(['#', *map(str, box), kinds]) + '\n')
-    ways = Ways(source, box); jobs = [j for j in ways.jobs(kinds, box) if (str(j['lat']), str(j['lon']), str(j['way'])) not in done and (fine or not j['odd'] or j['last'])]
+    ways = Ways(source, box)
+    if fine:
+        # 已經看過的 15 公尺內不重看
+        rows, _ = load([target]); held = C.defaultdict(list); seen = C.defaultdict(list)
+        for r in choose(rows, shifts(rows))[1]: held[r['name']].append((r['lat'], r['lon'], r['head']))
+        for r in rows: seen[r['way'][1]].append((r['lat'], r['lon']))
+        jobs = [j for j in ways.jobs(kinds, box, held) if not any(meters(j['lat'], j['lon'], *q) < 15 for q in seen[str(j['way'])])]
+    else: jobs = [j for j in ways.jobs(kinds, box) if (str(j['lat']), str(j['lon']), str(j['way'])) not in done and (not j['odd'] or j['last'])]
     print('道路', len(ways.ways), '待判讀', len(jobs), '已完成', len(done), flush=True); t0 = time.time(); n = good = 0
 
     def fetch(j):
-        try: return straighten(ways.ways[j['way']][1], j['start'], j['size']).astype(np.uint8)
-        except OSError: return None
+        try:
+            for q in straighten(ways.ways[j['way']][1], j['start'], j['size'], step=.5, only=True): load_tile(*q)
+            return True
+        except OSError: return False
 
     def write(j, r):
         nonlocal n, good
@@ -320,8 +342,8 @@ def scan(source, target, *rest):
             while len(loading) < 200 and time.time() < until and (j := next(rest, None)): loading.append((j, net.submit(fetch, j)))
             if not loading and not looking: break
             while loading and len(looking) < 200 and (loading[0][1].done() or not looking):
-                j, f = loading.popleft(); im = f.result()
-                if im is not None: looking.append((j, cpu.submit(look, (im, j['one']))))
+                j, f = loading.popleft()
+                if f.result(): looking.append((j, cpu.submit(look, (ways.ways[j['way']][1], j['start'], j['size'], j['one']))))
             if looking: j, f = looking.popleft(); write(j, f.result())
     print('完成' if n == len(jobs) else '未完', n, '有結果', good, round(time.time() - t0), '秒')
 
@@ -355,16 +377,30 @@ def load(files):
     return rows, boxes
 
 
+def centered(r, back, g):
+    """雙向道路：中線的另一側也認得出車道，才確定那條是中線而不是路邊"""
+    return r['one'] or any(abs(o[4] + g[4]) < .7 and o[3] != '黃線在右' for o in r['found'][1 - back])
+
+
 def pick(r, shift):
     """這個位置每個方向是哪一組車道；分不出來是 None"""
     e, n = shift.get((int(r['lat'] * 100), int(r['lon'] * 100)), (0, 0)); h = math.radians(r['head']); at = e * math.cos(h) - n * math.sin(h); out = []
     for back, side in enumerate(r['found']):
-        x = -at if back else at; off = [(-s if back else s) + x for s in r['off']]
-        fit = [g for g in side if (abs((g[4] + g[5]) / 2 - x) < 3.2 and g[4] < x < g[5] if r['one'] else abs(g[4] - x) < 2.5)]
-        fit.sort(key=lambda g: abs(((g[4] + g[5]) / 2 if r['one'] else g[4]) - x)); g = fit[0] if fit else None
-        # 旁邊另一條路落在這幾條車道裡：不知道哪幾條屬於哪條路
-        if g and any(g[4] + .5 < s < g[5] - .5 for s in off): g = None
-        out.append(None if g is None else g)
+        x = -at if back else at; off = [(-s if back else s) + x for s in r['off']]; mid = lambda g: (g[4] + g[5]) / 2 if r['one'] else g[4]
+        # 同一段路面認出大小兩組時，取完整的那組
+        fine = [g for g in side if g[3] in ('', SPARE)]; side = [g for g in side if not any(q is not g and q[4] < g[4] + .4 and q[5] > g[5] - .4 and q[5] - q[4] > g[5] - g[4] + 1.5 for q in fine)]
+        fit = [g for g in side if (abs(mid(g) - x) < 3.2 and g[4] < x < g[5] if r['one'] else abs(g[4] - x) < 2.5)]
+        fit.sort(key=lambda g: abs(mid(g) - x)); g = fit[0] if fit else None
+        if g is None:
+            # 圖資的線有時差到五、六公尺：離這條路最近、離旁邊的路明顯較遠、也沒有另一組差不多近的才算
+            near = sorted((abs(mid(q) - x), k) for k, q in enumerate(side) if q[3] in ('', SPARE) and centered(r, back, q))
+            if near and near[0][0] < 6 and (len(near) < 2 or near[1][0] >= near[0][0] + 2.5) and not any(abs(s - mid(side[near[0][1]])) < near[0][0] + 1.5 for s in off): g = side[near[0][1]]
+        # 旁邊另一條路落在這幾條車道裡：不知道哪幾條屬於哪條路。車道之間有虛線、又有連續兩條實線的，中間那條是分隔島或隔離帶。右側還有路面時，緊接另一組車道、或和圖資寫的車道數不同、或在路口前（車道之間是實線）還寬得能再有車道，就是沒認完整
+        if g and (any(g[4] + .5 < s < g[5] - .5 for s in off) or 'd' in g[1] and 'ss' in g[1]): g = None
+        if g and g[3] == SPARE and (any(q is not g and abs(q[4] - g[5]) < .7 for q in side) or r['one'] and (len(g[0]) < 2 or r['total'] and r['total'] != len(g[0]) or g[1][-1:] == 's' and len(g) > 7 and g[7] > APRON[1])): g = None
+        # 更左邊還有一條像中線的：不知道哪一條才是
+        if g and not r['one'] and any(q[4] < g[4] - 1.5 and centered(r, back, q) for q in side): g = None
+        out.append(g)
     return out
 
 
@@ -489,9 +525,8 @@ def select(source, *files):
         done = []
         for la, lo, h, r in put:
             if r is not None and any(turn(h, h2) < 45 and meters(la, lo, a2, o2) < 40 for a2, o2, h2 in done): continue
-            y = year(la, lo)
-            if not y: continue
-            done.append((la, lo, h)); out.append('\t'.join([name, f'{la:.5f}', f'{lo:.5f}', str(h % 360), str(y), ''.join('n' if i < r['ban'] else c for i, c in enumerate(r['lanes'])), r['div']]))
+            y = year(la, lo) or 1
+            done.append((la, lo, h)); out.append('\t'.join([name, f'{la:.5f}', f'{lo:.5f}', str(h % 360), str(y), ''.join('n' if i < r['ban'] else c for i, c in enumerate(r['lanes'])), r['div']] + ['e'] * (r['bad'] == SPARE and APRON[0] <= r['rest'] <= APRON[1])))
     target = HERE / 'aerial.tsv'; old = target.read_text().splitlines() if target.exists() else []
     inside = lambda l: any(s <= float(f[1]) < n and w <= float(f[2]) < e for f in (l.split('\t'),) for s, n, w, e in boxes)
     kept = [l for l in old if not inside(l)]; target.write_text('\n'.join(sorted(kept + out)) + '\n')
@@ -513,17 +548,21 @@ def choose(rows, shift):
     """每個方向挑一組，前後一致的才留"""
     by = C.defaultdict(list); why = C.Counter()
     for r in rows:
+        e, n = shift.get((int(r['lat'] * 100), int(r['lon'] * 100)), (0, 0)); h = math.radians(r['head']); at = e * math.cos(h) - n * math.sin(h)
         for back, g in enumerate(pick(r, shift)):
             why['無' if g is None else g[3] or '可用'] += 1
-            by[r['name']].append(dict(r, head=(r['head'] + 180 * back) % 360, lanes=g[0] if g and not g[3] else '', div=g[1] if g else '', text=g[2] if g else '', bad=g[3] if g else '無', span=(g[4], g[5]) if g else None))
+            by[r['name']].append(dict(r, head=(r['head'] + 180 * back) % 360, lanes=g[0] if g and g[3] in ('', SPARE) else '', div=g[1] if g else '', text=g[2] if g else '', bad=g[3] if g else '無', rest=g[7] if g and len(g) > 7 else 0, sure=bool(g) and centered(r, back, g), gap=g[4] - (-at if back else at) if g else 0, span=(g[4], g[5]) if g else None))
     keep = []
     for name, v in by.items():
         for r in v:
             if not r['lanes']: continue
             near = [q for q in v if q is not r and q['lanes'] and turn(q['head'], r['head']) < 40 and meters(r['lat'], r['lon'], q['lat'], q['lon']) < 320]
             same = [q for q in near if len(q['lanes']) == len(r['lanes'])]
-            # 前後至少一處一致，且多數一致；或圖資寫的總數相同
-            if (same and len(same) * 2 >= len(near)) or (r['one'] and r['total'] == len(r['lanes'])): keep.append(r)
+            # 前後至少一處一致，且多數一致；或圖資寫的總數相同。中線只看得到一側的，附近要有兩側都看得到、位置也一樣的才算
+            # 路口前車道數會變多：90 公尺內有第二處相同、而且不比附近少，也算
+            usual = C.Counter(len(q['lanes']) for q in near).most_common(1)[0][0] if near else 0
+            more = not r['bad'] and len(r['lanes']) >= usual and any(meters(r['lat'], r['lon'], q['lat'], q['lon']) < 90 for q in same)
+            if (same and (len(same) * 2 >= len(near) or more) and (r['sure'] or any(q['sure'] and abs(q['gap'] - r['gap']) < 1.3 for q in same))) or (r['one'] and r['total'] == len(r['lanes'])): keep.append(r)
     print('位置', len(rows), dict(why.most_common()), '採用', len(keep)); return by, keep
 
 
