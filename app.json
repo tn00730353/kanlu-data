@@ -1,11 +1,12 @@
 {
- "versionCode": 48,
- "versionName": "3.8.7",
- "file": "kualo-3.8.7.apk",
- "size": 57417207,
- "sha256": "122efbfb671c6122f4fc076584ab32825243d038b8c83f618ebeb27b614357f4",
+ "versionCode": 49,
+ "versionName": "3.8.8",
+ "file": "kualo-3.8.8.apk",
+ "size": 57775879,
+ "sha256": "d46f47b15eeeb470156fe3e282e40152d866643e4ff7d71d3b76902b561b3fa7",
  "notes": [
-  "速限只顯示有公布的，不再推算",
-  "公告寫明有慢車道速限才並列兩面牌"
+  "不再更動手機的媒體音量，移除超大音量",
+  "介面玻璃更通透",
+  "手環 App 換成玻璃介面"
  ]
 }
