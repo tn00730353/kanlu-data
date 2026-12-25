@@ -90,7 +90,7 @@ def encode(tags, pts):
     both = tag('sidewalk') in ('both', 'yes') or tag('sidewalk:both') in ('yes', 'separate')
     walk = [both or tag('sidewalk') == side or tag('sidewalk:' + side) in ('yes', 'separate') for side in ('right', 'left')]
     if backwards: walk.reverse()
-    if any(walk): limit = (limit or [0]) + ['b' if all(walk) else 'r' if walk[0] else 'l']; WALKS[0] += 1
+    if any(walk) and kind != 'M': limit = (limit or [0]) + ['b' if all(walk) else 'r' if walk[0] else 'l']; WALKS[0] += 1
     return '\t'.join(map(str, [name, ref, t, number('layer') or 0, count('lanes'), count('lanes:forward'), count('lanes:backward'), *turns, *moto,
                                LINES.index(center), *change, *curbs, ' '.join(line), *limit]))
 
