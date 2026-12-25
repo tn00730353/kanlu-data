@@ -7,7 +7,7 @@ roads.bin：roads 分支的道路圖資（© OpenStreetMap 貢獻者，ODbL）
 tainan.csv：臺南市政府道路長度面積資訊（data.gov.tw 121007 的第一個檔）
 zip：內政部警政署「傷亡道路交通事故資料」各年度檔（政府資料開放授權條款第 1 版），只用地點、車道、標線欄位
 
-每列：S 路名 緯度 經度 汽車速限 慢車道速限（0 為不知道）；V 為核對過的單向車道數；名稱以 # 開頭的 S 列不是速限：#待轉 為有機車待轉區的路口，#直左 為公告開放機車直接左轉的路口（direct_left.tsv），#兩段 為公告指定兩段式左轉的路口（two_stage.tsv），兩者的汽車速限欄放駛入方向（0 為不分方向）；#禁機車 接路名，為整條禁行機車的路段（moto_ban.tsv），兩個速限欄放行進方向與時段；#三車道 表示這一格適用高雄市、臺北市的「單向三車道以上兩段式左轉」。
+每列：S 路名 緯度 經度 汽車速限 慢車道速限（0 為不知道）；V 為核對過的單向車道數；名稱以 # 開頭的 S 列不是速限：#待轉 為有機車待轉區的路口，#直左 為公告開放機車直接左轉的路口（direct_left.tsv），#兩段 為公告指定兩段式左轉的路口（two_stage.tsv），兩者的汽車速限欄放駛入方向（0 為不分方向）；#禁機車 接路名，為整條禁行機車的路段（moto_ban.tsv），兩個速限欄放行進方向與時段；#參考 接路名，為航照判讀的車道（aerial.tsv）；#三車道 表示這一格適用高雄市、臺北市的「單向三車道以上兩段式左轉」。
 速限只收公告列出的路（臺北市市區道路速限表、highway_limits.tsv 的省道速限牌），不從事故紀錄推算，慢車道速限欄一律為 0（舊版 App 仍會讀這一欄）。
 """
 import collections as C, csv, io, math, re, sys, time, zipfile
@@ -39,6 +39,19 @@ def points(text):
     for i in range(0, len(n), 2):
         y += n[i]; x += n[i + 1]; out.append((y / 1e5, x / 1e5))
     return out
+
+
+VIEWED = 'S\t#參考 '
+
+
+def viewed(cells):
+    """aerial.tsv 由航照判讀的車道，寫進 70 公尺內碰得到的每一格"""
+    path, n = Path(__file__).parent / 'aerial.tsv', 0
+    for f in (l.split('\t') for l in path.read_text().splitlines()) if path.exists() else ():
+        lat, lon = float(f[1]), float(f[2])
+        for k in {roads.key(lat + a, lon + o) for a in (-.0008, 0, .0008) for o in (-.0008, 0, .0008)}:
+            if roads.inside(k): cells[k].add(VIEWED + '\t'.join(f)); n += 1
+    return n
 
 
 def meters(a, o, x, y): return math.hypot((a - x) * 111320, (o - y) * 111320 * math.cos(math.radians(a)))
@@ -219,6 +232,7 @@ def main(source, tainan, *archives):
     wide = [k for k, c in city.items() if any(c[n] >= 2 and c[n] > .9 * sum(c.values()) for n in ('高雄市', '臺北市'))]
     for k in wide: tiles[k].add('S\t#三車道\t0\t0\t0\t0')
     print('三車道規則', len(wide), '格')
+    print('航照判讀的車道', viewed(tiles), '列')
     assert count > 50, count
     pack.cells, pack.roads = {k: sorted(v) for k, v in tiles.items()}, count
     data = pack.data(int(time.time() * 1000)); (V / 'limits.bin').write_bytes(data)

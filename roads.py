@@ -86,11 +86,16 @@ def encode(tags, pts):
     if backwards: speed.reverse()
     limit = [f'{speed[0]}/{speed[1]}' if speed[0] != speed[1] else speed[0]] if any(speed) else []
     if limit: LIMITED[0] += 1
+    # 再後面一欄：有人行道的一側，r 右 l 左 b 兩側，以線的方向為準；前一欄沒有速限時補 0
+    both = tag('sidewalk') in ('both', 'yes') or tag('sidewalk:both') in ('yes', 'separate')
+    walk = [both or tag('sidewalk') == side or tag('sidewalk:' + side) in ('yes', 'separate') for side in ('right', 'left')]
+    if backwards: walk.reverse()
+    if any(walk): limit = (limit or [0]) + ['b' if all(walk) else 'r' if walk[0] else 'l']; WALKS[0] += 1
     return '\t'.join(map(str, [name, ref, t, number('layer') or 0, count('lanes'), count('lanes:forward'), count('lanes:backward'), *turns, *moto,
                                LINES.index(center), *change, *curbs, ' '.join(line), *limit]))
 
 
-LIMITED = [0]
+LIMITED, WALKS = [0], [0]
 LINES = ['UNKNOWN', 'DASHED', 'SOLID', 'SOLID_LEFT', 'SOLID_RIGHT']
 
 
@@ -144,17 +149,56 @@ def read(data):
         yield k, zlib.decompress(data[o:o + size]).decode().split('\n')
 
 
+def beside(roads, walks):
+    """另外畫成一條線的人行道，找出它貼在哪條路的哪一側，補上 sidewalk:left、sidewalk:right 標籤。
+
+    每 10 公尺取一點，只算給 14 公尺內最近、方向平行的那條路；蓋到這一側一半以上長度才算有。
+    """
+    grid = {}; K = 111320
+    def steps(pts, size):
+        for (a1, o1), (a2, o2) in zip(pts, pts[1:]):
+            c = math.cos(math.radians(a1)); n, e = (a2 - a1) * K, (o2 - o1) * K * c; d = math.hypot(n, e)
+            if d < .5: continue
+            k = max(1, round(d / size))
+            for i in range(k): yield a1 + (a2 - a1) * (i + .5) / k, o1 + (o2 - o1) * (i + .5) / k, n / d, e / d, d / k
+    for i, (tags, pts) in enumerate(roads):
+        if CLASSES.get(tags['highway']) in (None, 'M') or tags.get('tunnel', 'no') != 'no' or tags.get('bridge') == 'viaduct': continue
+        for a, o, n, e, d in steps(pts, 20): grid.setdefault((int(a * 4000), int(o * 4000)), []).append((i, a, o, n, e, d / 2 + 3))
+    cover = {}
+    for pts in walks:
+        for a, o, n, e, d in steps(pts, 10):
+            c = math.cos(math.radians(a)); best = (14, None, 0); y, x = int(a * 4000), int(o * 4000)
+            for u in (-1, 0, 1):
+                for v in (-1, 0, 1):
+                    for i, a2, o2, n2, e2, half in grid.get((y + u, x + v), ()):
+                        north, east = (a - a2) * K, (o - o2) * K * c; along, side = north * n2 + east * e2, east * n2 - north * e2
+                        if abs(along) <= half and abs(side) < best[0] and abs(n * n2 + e * e2) > .94: best = (abs(side), i, 0 if side > 0 else 1)
+            if best[1] is not None and best[0] > 1.5: cover.setdefault(best[1], [0, 0])[best[2]] += d
+    found = 0
+    for i, sides in cover.items():
+        tags, pts = roads[i]; size = sum(d for *_, d in steps(pts, 20))
+        for k, name in enumerate(('right', 'left')):
+            if sides[k] >= size / 2 and size >= 10:
+                tags.setdefault('sidewalk:' + name, 'separate'); found += 1
+    print('人行道線', len(walks), '條，貼著道路的一側', found)
+
+
 def main(source, out, last=None):
     import osmium
     base = osmium.io.Reader(source).header().get('osmosis_replication_timestamp')
     import datetime
     date = int(datetime.datetime.fromisoformat(base.replace('Z', '+00:00')).timestamp() * 1000)
-    pack = Pack()
+    pack, ways, walks = Pack(), [], []
     # 只有道路與行人穿越道需要標籤；線形的節點由 with_locations 補上座標
     for o in osmium.FileProcessor(source).with_locations().with_filter(osmium.filter.KeyFilter('highway')):
         tags = {t.k: t.v for t in o.tags}
         if o.is_node(): pack.node(tags, o.location.lat, o.location.lon)
-        elif o.is_way(): pack.way(tags, [(n.lat, n.lon) for n in o.nodes if n.location.valid()])
+        elif o.is_way():
+            pts = [(n.lat, n.lon) for n in o.nodes if n.location.valid()]
+            if tags['highway'] == 'footway' and tags.get('footway') == 'sidewalk': walks.append(pts)
+            elif tags['highway'].removesuffix('_link') in CLASSES or tags['highway'] == 'service': ways.append((tags, pts))
+    beside(ways, walks)
+    for tags, pts in ways: pack.way(tags, pts)
     data = pack.data(date)
     sha = hashlib.sha256(data).hexdigest()
     for s, n, w, e in AREAS:
@@ -167,7 +211,7 @@ def main(source, out, last=None):
     os.makedirs(out, exist_ok=True)
     open(f'{out}/{name}', 'wb').write(data)
     json.dump({'version': VERSION, 'date': date, 'file': name, 'sha256': sha, 'size': len(data), 'roads': pack.roads}, open(f'{out}/roads.json', 'w'), indent=1)
-    print(pack.roads, '條', LIMITED[0], '條有速限', len(pack.cells), '格', len(data), 'bytes', base)
+    print(pack.roads, '條', LIMITED[0], '條有速限', WALKS[0], '條有人行道', len(pack.cells), '格', len(data), 'bytes', base)
 
 
 if __name__ == '__main__': main(*sys.argv[1:])
