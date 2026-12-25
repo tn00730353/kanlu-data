@@ -1,0 +1,15 @@
+name: 車道圖資
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 看得到航照嗎
+        run: |
+          nproc; free -g | head -2; df -h / | tail -1
+          for i in 1 2 3; do curl -sS -m 30 -o t.jpg -w '%{http_code} %{size_download} %{time_total}\n' https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/19/227328/438363; done
+          file t.jpg
