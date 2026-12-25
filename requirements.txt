@@ -1,0 +1,5 @@
+jax[cpu]==0.12.2
+numpy==2.5.3
+scipy==1.18.1
+pillow>=12
+urllib3==2.8.0

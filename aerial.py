@@ -4,6 +4,8 @@
 python3 aerial.py scan roads.bin 結果檔 緯度下 緯度上 經度左 經度右 [道路等級，預設 PS] [秒數] [fine]
 python3 aerial.py select roads.bin 結果檔...     挑出前後一致的，寫入 aerial.tsv（只換掉掃過的範圍）；要在 scan 用過的快取還在時執行，拍攝年由圖磚上的字樣讀出
 python3 aerial.py merge               併入 v1/limits.bin
+python3 aerial.py publish             同 merge，沒有變就不動，並檢查車道以外的內容沒有變
+python3 aerial.py update roads.bin 秒數  雲端定期執行：找出航照換新的地方重看，並用標線模型（lanes_net.py）核對，更新 aerial.tsv 與 aerial_cells.tsv
 
 影像：內政部國土測繪中心正射影像（圖磚服務，免申請）。只留判讀結果，不保存、不散布影像；同時最多六個連線。
 scan 可以中斷，再執行一次會接著做；先每隔一處看一次，再加 fine 執行一次，只補看還沒有結果的路段，每 40 公尺一處。需要 numpy、scipy、Pillow、urllib3。
@@ -12,14 +14,14 @@ scan 可以中斷，再執行一次會接著做；先每隔一處看一次，再
 兩側都有邊界、中間都是路面才算一條車道，看不清楚的不記。高架下方、隧道、會和旁邊道路混淆的位置不判讀。
 aerial.tsv 每列：路名 緯度 經度 方向 拍攝年（照片上讀不出來時為 1） 各車道（. 一般 l 慢車道 n 禁行機車）相鄰車道線（s 實線 d 虛線）[e：右側白實線外還有一條路肩寬的路面]
 """
-import collections as C, io, json, math, os, struct, sys, tempfile, threading, time
+import collections as C, hashlib, io, json, math, multiprocessing, os, struct, sys, tempfile, threading, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as nd
 import urllib3
-import roads, tools
+import lanes_net, roads, tools
 from limits import VIEWED, meters, points, viewed
 
 HERE = Path(__file__).parent
@@ -167,9 +169,9 @@ class Road:
         i=s.col(x)+sign*6; j=i
         while 0<=j<len(s.ok) and (s.ok[j]>.45 and abs(s.dev[j])<.2): j+=sign
         return round(max(.5,abs(j-i)/10+.5),1)
-def groups(im,oneway):
+def groups(im,oneway,r=None):
     """影像裡所有看得出邊界的車道組合；是不是要找的那條路由 select 依位置決定"""
-    r=Road(im); L=[l for l in r.L if abs(l['x'])<15.2 and l['w']>5]; out={}
+    r=r or Road(im); L=[l for l in r.L if abs(l['x'])<15.2 and l['w']>5]; out={}
     if oneway: pairs=[(p,q) for p,q in zip(L,L[1:]) if LO<=q['x']-p['x']<=HI]
     else:
         pairs=[]
@@ -201,7 +203,7 @@ def infer(r,L,p,q,oneway):
     if el[0]=='edge': lanes='.'+lanes
     inner=xs[1:-1] if er[0]!='edge' else xs[1:]
     if el[0]=='edge': inner=[xs[0]]+inner
-    n=len(lanes); out=dict(yellow=xs[0]['yellow'],lanes=lanes,div=''.join(l['kind'] for l in inner),end=el[0][0]+er[0][0],rest=er[1],left=el[1],xs=[l['x'] for l in xs],why='')
+    n=len(lanes); out=dict(yellow=xs[0]['yellow'],lanes=lanes,div=''.join(l['kind'] for l in inner),end=el[0][0]+er[0][0],rest=er[1],left=el[1],xs=[l['x'] for l in xs],lines=[(l['x'],l['kind'],l['yellow']) for l in xs],why='')
     wide=[b['x']-a['x'] for a,b in zip(xs,xs[1:])]; last=er[0]=='line' and len(wide)>1 and xs[-2]['kind']=='s' and xs[-1]['kind']=='s'
     if last and (wide[-1]<=2.6 or (wide[-1]<=3.1 and wide[-1]<min(wide[:-1])-.4)): lanes=out['lanes']=lanes[:-1]+'l'
     if 'open' in (el[0],er[0]): out['why']='沒有邊界'
@@ -300,14 +302,69 @@ class Ways:
                     yield dict(name=label, lat=round(a, 5), lon=round(o, 5), way=i, start=m - size / 2, size=size, one='o' in t, head=round(h), total=int(f[4]), off=sorted(round(s, 1) for s, par, _ in side if par), odd=(i, start, q) if q % 2 else None, last=q == n - 1)
 
 
-def look(job):
-    """一個位置裡所有可能的車道組合；雙向道路兩個方向分開"""
-    *where, one = job; im = straighten(*where).astype(np.uint8); out = []
+def look(job, net=False):
+    """一個位置裡所有可能的車道組合；雙向道路兩個方向分開。net 時另外回傳要給模型看的影像與各條標線"""
+    *where, one = job; im = straighten(*where).astype(np.uint8); out = []; views = []
     for back in (False,) if one else (False, True):
-        try: found = groups(im[::-1, ::-1] if back else im, one)
-        except (IndexError, ValueError): found = []
+        side = im[::-1, ::-1] if back else im
+        try: road = Road(side); found = groups(side, one, road)
+        except (IndexError, ValueError): road, found = None, []
         out.append([[g['lanes'], g['div'], g['text'], g['why'], g['xs'][0], g['xs'][-1], g['yellow'], g['rest']] for g in found])
-    return out
+        if net: views.append((lanes_net.small(road.f), [g['lines'] for g in found]) if any(g['why'] in ('', SPARE) for g in found) else None)
+    return (out, views) if net else out
+
+
+def agree(p, lines):
+    """模型看到的標線（每 20 公分四種的機率）和量到的一不一樣：每一條都看得到、種類相同、中間沒有多出來的"""
+    at = lambda x: (x + 16) / .2 - .5; some = 1 - p[:, 0]
+    for x, kind, yellow in lines:
+        k = int(round(at(x))); a, b = max(0, k - 2), k + 3
+        if not 0 <= k < len(p) or some[a:b].max() < .5: return False
+        q = p[a + int(some[a:b].argmax())]
+        if q[3] > .8 and not yellow or yellow and q[3] < .2 or not yellow and q[1 if kind == 's' else 2] > .8: return False
+    for u, v in zip(lines, lines[1:]):
+        i, j = int(at(u[0] + .9)), int(at(v[0] - .9)) + 1
+        if j > i and some[max(0, i):j].max() > .7: return False
+    return True
+
+
+def line(j, r): return '\t'.join([j['name'], str(j['lat']), str(j['lon']), str(j['way']), str(j['head']), str(int(j['one'])), str(j['total']), str(j['size']), json.dumps(j['off']), json.dumps(r, ensure_ascii=False, separators=(',', ':'))]) + '\n'
+
+
+def work(ways, jobs, cpu, write, until=math.inf, net=None):
+    """下載與判讀同時進行，各自最多排 200 個；回傳下載失敗幾處。net：標線模型，結果附在每一組的最後（相同為 1）"""
+    def fetch(j):
+        try:
+            for q in straighten(ways.ways[j['way']][1], j['start'], j['size'], step=.5, only=True): load_tile(*q)
+            return True
+        except OSError: return False
+    lost = 0; held = []
+
+    def check():
+        p = iter(net(np.stack([v[0] for _, _, views in held for v in views if v] or [np.zeros((*lanes_net.SIZE, 3), np.uint8)])))
+        for j, r, views in held:
+            for side, v in zip(r, views):
+                if not v: continue
+                q = next(p)
+                for g, lines in zip(side, v[1]): g.append(int(agree(q, lines)))
+            write(j, r)
+        held.clear()
+    with ThreadPoolExecutor(6) as pool:
+        loading, looking, rest = C.deque(), C.deque(), iter(jobs)
+        while True:
+            while len(loading) < 200 and time.time() < until and (j := next(rest, None)): loading.append((j, pool.submit(fetch, j)))
+            if not loading and not looking: break
+            while loading and len(looking) < 200 and (loading[0][1].done() or not looking):
+                j, f = loading.popleft()
+                if f.result(): looking.append((j, cpu.submit(look, (ways.ways[j['way']][1], j['start'], j['size'], j['one']), bool(net))))
+                else: lost += 1
+            if looking:
+                j, f = looking.popleft()
+                if not net: write(j, f.result()); continue
+                held.append((j, *f.result()))
+                if len(held) >= 64: check()
+    if held: check()
+    return lost
 
 
 def scan(source, target, *rest):
@@ -328,27 +385,11 @@ def scan(source, target, *rest):
     else: jobs = [j for j in ways.jobs(kinds, box) if (str(j['lat']), str(j['lon']), str(j['way'])) not in done and (not j['odd'] or j['last'])]
     print('道路', len(ways.ways), '待判讀', len(jobs), '已完成', len(done), flush=True); t0 = time.time(); n = good = 0
 
-    def fetch(j):
-        try:
-            for q in straighten(ways.ways[j['way']][1], j['start'], j['size'], step=.5, only=True): load_tile(*q)
-            return True
-        except OSError: return False
-
     def write(j, r):
         nonlocal n, good
-        n += 1; good += any(not g[3] for side in r for g in side)
-        out.write('\t'.join([j['name'], str(j['lat']), str(j['lon']), str(j['way']), str(j['head']), str(int(j['one'])), str(j['total']), str(j['size']), json.dumps(j['off']), json.dumps(r, ensure_ascii=False, separators=(',', ':'))]) + '\n')
+        n += 1; good += any(not g[3] for side in r for g in side); out.write(line(j, r))
         if n % 500 == 0: out.flush(); print(n, '有結果', good, round(time.time() - t0), '秒', flush=True)
-    # 下載與判讀同時進行，各自最多排 200 個
-    with ThreadPoolExecutor(6) as net, ProcessPoolExecutor(os.cpu_count()) as cpu, target.open('a') as out:
-        loading, looking, rest = C.deque(), C.deque(), iter(jobs)
-        while True:
-            while len(loading) < 200 and time.time() < until and (j := next(rest, None)): loading.append((j, net.submit(fetch, j)))
-            if not loading and not looking: break
-            while loading and len(looking) < 200 and (loading[0][1].done() or not looking):
-                j, f = loading.popleft()
-                if f.result(): looking.append((j, cpu.submit(look, (ways.ways[j['way']][1], j['start'], j['size'], j['one']))))
-            if looking: j, f = looking.popleft(); write(j, f.result())
+    with ProcessPoolExecutor(os.cpu_count()) as cpu, target.open('a') as out: work(ways, jobs, cpu, write, until)
     print('完成' if n == len(jobs) else '未完', n, '有結果', good, round(time.time() - t0), '秒')
 
 
@@ -376,9 +417,12 @@ def load(files):
     rows = []; boxes = []
     for name in files:
         lines = Path(name).read_text().splitlines(); boxes.append(tuple(map(float, lines[0].split('\t')[1:5])))
-        for f in (l.split('\t') for l in lines[1:]):
-            if len(f) == 10: rows.append(dict(name=f[0], lat=float(f[1]), lon=float(f[2]), way=(name, f[3]), head=int(f[4]), one=f[5] == '1', total=int(f[6]), size=int(f[7]), off=json.loads(f[8]), found=json.loads(f[9])))
+        rows += parse(lines[1:], name)
     return rows, boxes
+
+
+def parse(lines, name=''):
+    return [dict(name=f[0], lat=float(f[1]), lon=float(f[2]), way=(name, f[3]), head=int(f[4]), one=f[5] == '1', total=int(f[6]), size=int(f[7]), off=json.loads(f[8]), found=json.loads(f[9])) for f in (l.rstrip('\n').split('\t') for l in lines) if len(f) == 10]
 
 
 def centered(r, back, g):
@@ -457,7 +501,7 @@ def mark(path):
     a = np.asarray(Image.open(p).convert('L'), np.float32)[top:top + 32, :64]; return np.clip(a - nd.uniform_filter(a, 15), -8, 8)
 
 
-def years(boxes):
+def years(boxes, cpu=None):
     """每約 2 公里一格的拍攝年，讀不出來的用五公里內最近的"""
     wide = [(world(s, w), world(n, e)) for s, n, w, e in boxes]; todo = []
     for p in os.listdir(CACHE):
@@ -466,9 +510,11 @@ def years(boxes):
         x, y = int(f[2]), int(f[3])
         if x % 2 and y % 8 in MARK_ROWS and any(a[0] / 256 - 1 <= x <= b[0] / 256 + 1 and b[1] / 256 - 1 <= y <= a[1] / 256 + 1 for a, b in wide): todo.append((x // 32, y // 32, (p, MARK_ROWS[y % 8])))
     total, count = {}, C.Counter()
-    with ProcessPoolExecutor(os.cpu_count()) as cpu:
-        for (x, y, _), m in zip(todo, cpu.map(mark, [t[2] for t in todo], chunksize=200)):
-            if m is not None: total[x, y] = total.get((x, y), 0) + m; count[x, y] += 1
+    if cpu: marks = cpu.map(mark, [t[2] for t in todo], chunksize=50)
+    else:
+        with ProcessPoolExecutor(os.cpu_count()) as own: marks = list(own.map(mark, [t[2] for t in todo], chunksize=200))
+    for (x, y, _), m in zip(todo, marks):
+        if m is not None: total[x, y] = total.get((x, y), 0) + m; count[x, y] += 1
     shapes = digits(); known = {k: v for k in total if count[k] >= 4 and (v := read_year(total[k] / count[k], shapes))}
     print('年份', dict(C.Counter(known.values())), '讀不出來', len(total) - len(known), '格'); memo = {}
 
@@ -499,8 +545,9 @@ def lines_of(source, names, boxes):
     return out
 
 
-def select(source, *files):
-    rows, boxes = load(files); shift = shifts(rows); by, keep = choose(rows, shift); year = years(boxes); lines = lines_of(source, {r['name'] for r in keep}, boxes)
+def gather(source, rows, boxes, cpu=None):
+    """採用的車道，寫成 aerial.tsv 的列；另回傳每條路所有位置的結果"""
+    shift = shifts(rows); by, keep = choose(rows, shift); year = years(boxes, cpu); lines = lines_of(source, {r['name'] for r in keep}, boxes)
     held = C.defaultdict(list)
     for r in keep: held[r['name']].append(r)
     out = []
@@ -531,10 +578,15 @@ def select(source, *files):
             if r is not None and any(turn(h, h2) < 45 and meters(la, lo, a2, o2) < 40 for a2, o2, h2 in done): continue
             y = year(la, lo) or 1
             done.append((la, lo, h)); out.append('\t'.join([name, f'{la:.5f}', f'{lo:.5f}', str(h % 360), str(y), ''.join('n' if i < r['ban'] else c for i, c in enumerate(r['lanes'])), r['div']] + ['e'] * (r['bad'] == SPARE and APRON[0] <= r['rest'] <= APRON[1])))
-    target = HERE / 'aerial.tsv'; old = target.read_text().splitlines() if target.exists() else []
+    lanes = C.Counter(len(l.split('\t')[5]) for l in out); print('寫入', len(out), '（原位置', len(keep), '） 車道數', dict(sorted(lanes.items())), '有慢車道', sum('l' in l.split('\t')[5] for l in out), '有禁行機車', sum('n' in l.split('\t')[5] for l in out), flush=True)
+    return out, by
+
+
+def select(source, *files):
+    rows, boxes = load(files); out, _ = gather(source, rows, boxes); target = HERE / 'aerial.tsv'; old = target.read_text().splitlines() if target.exists() else []
     inside = lambda l: any(s <= float(f[1]) < n and w <= float(f[2]) < e for f in (l.split('\t'),) for s, n, w, e in boxes)
     kept = [l for l in old if not inside(l)]; target.write_text('\n'.join(sorted(kept + out)) + '\n')
-    lanes = C.Counter(len(l.split('\t')[5]) for l in out); print('寫入', len(out), '（原位置', len(keep), '） 車道數', dict(sorted(lanes.items())), '有慢車道', sum('l' in l.split('\t')[5] for l in out), '有禁行機車', sum('n' in l.split('\t')[5] for l in out), '其他範圍保留', len(kept))
+    print('其他範圍保留', len(kept))
 
 
 def merge():
@@ -548,13 +600,100 @@ def merge():
     print('判讀的車道', before, '→', after, '列，', len(data), '→', len(new), 'bytes'); tools.manifest()
 
 
+# 雲端定期更新：0.02 度一格，記下航照圖磚的雜湊，換了新影像或判讀方法改版就重看那一格
+CELL, BLOCK, SIDE = 50, 8, .006
+METHOD = '1'  # 判讀方法或模型改了就加一，之後幾次執行會把全部重看一遍
+CELLS = HERE / 'aerial_cells.tsv'
+
+
+def print_of(cell):
+    """格子裡固定三張圖磚的雜湊；下載不到回傳空字串"""
+    out = ''
+    for u, v in ((.25, .3), (.5, .7), (.8, .45)):
+        x, y = world((cell[0] + u) / CELL, (cell[1] + v) / CELL)
+        try: out += hashlib.sha256(load_tile(int(x // 256), int(y // 256)).read_bytes()).hexdigest()[:8]
+        except OSError: return ''
+    return out
+
+
+def road_cells(source, kinds):
+    """有路要判讀的格子，裡面大約有幾公尺"""
+    out = C.Counter(); seen = set()
+    for _, lines in roads.read(Path(source).read_bytes()):
+        for l in lines:
+            if l[:2] == 'Z\t' or l in seen: continue
+            seen.add(l); f = l.split('\t')
+            if f[2][0] not in kinds or any(c in f[2] for c in 'tkn'): continue
+            p = points(f[16])
+            for a, b in zip(p, p[1:]): out[math.floor((a[0] + b[0]) / 2 * CELL), math.floor((a[1] + b[1]) / 2 * CELL)] += meters(*a, *b)
+    return out
+
+
+def update(source, seconds, kinds='PST', most='9999'):
+    """只看有新航照的格子，再看還沒用目前方法看過的；時間到就停，下次接著做"""
+    t0 = time.time(); until = t0 + float(seconds); CACHE.mkdir(parents=True, exist_ok=True); target = HERE / 'aerial.tsv'
+    state = {(int(f[0]), int(f[1])): f[2:] for f in (l.split('\t') for l in CELLS.read_text().splitlines())} if CELLS.exists() else {}
+    cells = [c for c, n in road_cells(source, kinds).items() if n > 60]
+    with ThreadPoolExecutor(6) as pool: prints = dict(zip(cells, pool.map(print_of, cells)))
+    bad = sum(not v for v in prints.values())
+    if bad > len(cells) * .05: raise SystemExit(f'航照連不上：{bad}／{len(cells)} 格')
+    fresh = {c for c, v in prints.items() if v and c in state and state[c][0] != v}; old = {c for c, v in prints.items() if v and c not in fresh and (c not in state or state[c][1] != METHOD)}
+    print('格子', len(cells), '有新航照', len(fresh), '還沒用目前方法看過', len(old), round(time.time() - t0), '秒', flush=True)
+    blocks = C.defaultdict(set)
+    for c in fresh | old: blocks[c[0] // BLOCK, c[1] // BLOCK].add(c)
+    order = sorted(blocks, key=lambda b: (-len(blocks[b] & fresh), -len(blocks[b]), b))[:int(most)]; net = lanes_net.Net(); done = lost = 0; lines = target.read_text().splitlines(); first = len(lines); cell = lambda f: (math.floor(float(f[1]) * CELL), math.floor(float(f[2]) * CELL))
+    with ProcessPoolExecutor(os.cpu_count(), mp_context=multiprocessing.get_context('spawn')) as cpu:
+        for b in order:
+            if time.time() > until: break
+            due = blocks[b]; a, o = [c[0] for c in due], [c[1] for c in due]; box = min(a) / CELL - SIDE, (max(a) + 1) / CELL + SIDE, min(o) / CELL - SIDE, (max(o) + 1) / CELL + SIDE; ways = Ways(source, box); text = []
+            # 邊緣多看一點，前後才比得出一不一致
+            wide = lambda j: any((math.floor((j['lat'] + u) * CELL), math.floor((j['lon'] + v) * CELL)) in due for u in (-SIDE, 0, SIDE) for v in (-SIDE, 0, SIDE))
+            jobs = [j for j in ways.jobs(kinds, box) if (not j['odd'] or j['last']) and wide(j)]; fail = work(ways, jobs, cpu, lambda j, r: text.append(line(j, r)), net=net); n = len(jobs); rows = parse(text); held = C.defaultdict(list); seen = C.defaultdict(list)
+            for r in choose(rows, shifts(rows))[1]: held[r['name']].append((r['lat'], r['lon'], r['head']))
+            for r in rows: seen[r['way'][1]].append((r['lat'], r['lon']))
+            jobs = [j for j in ways.jobs(kinds, box, held) if wide(j) and not any(meters(j['lat'], j['lon'], *q) < 15 for q in seen[str(j['way'])])]; fail += work(ways, jobs, cpu, lambda j, r: text.append(line(j, r)), net=net); n += len(jobs)
+            if fail > n * .02: lost += 1; print('下載不完整，下次再看', b, fail, n, flush=True); continue
+            new, by = gather(source, parse(text), [box], cpu) if text else ([], {}); new = [l for l in new if cell(l.split('\t')) in due]; before = [l for l in lines if cell(l.split('\t')) in due]
+            # 新航照被樹或車擋住、看不出來的地方，用目前方法看過的舊結果先留著（年份照舊）；新的看出來不同就換掉
+            near = lambda f, r, far: turn(int(f[3]), r[2]) < 45 and meters(float(f[1]), float(f[2]), r[0], r[1]) < far; got = C.defaultdict(list); stay = []; here = {w[0][0] or w[0][1] for w in ways.ways}
+            for l in new: f = l.split('\t'); got[f[0]].append((float(f[1]), float(f[2]), int(f[3])))
+            for l in before:
+                f = l.split('\t')
+                if cell(f) in fresh and state[cell(f)][1] == METHOD and int(f[4]) >= time.gmtime().tm_year - 4 and f[0] in here and not any(near(f, r, 60) for r in got[f[0]]) and not any(r['lanes'] and len(r['lanes']) != len(f[5]) and near(f, (r['lat'], r['lon'], r['head']), 90) for r in by.get(f[0], ())): stay.append(l)
+            gone = set(before); lines = [l for l in lines if l not in gone] + new + stay; done += len(due); today = time.strftime('%Y-%m-%d', time.gmtime())
+            for c in due: state[c] = [prints[c], METHOD, today]
+            target.write_text('\n'.join(sorted(lines)) + '\n'); CELLS.write_text(''.join(f'{a}\t{o}\t' + '\t'.join(v) + '\n' for (a, o), v in sorted(state.items())))
+            print('完成', b, len(due), '格', len(before), '→', len(new), '＋保留', len(stay), '列；共', done, '／', len(fresh | old), '格', round(time.time() - t0), '秒', flush=True)
+    print('這次看了', done, '格，', first, '→', len(lines), '列，下載不完整', lost, '區')
+    if len(lines) < first * .7: raise SystemExit('少太多，不更新')
+
+
+def publish():
+    """aerial.tsv 有變才併入 v1；車道以外的內容必須一字不差，否則不更新"""
+    other = lambda: {(k, l) for k, lines in roads.read((HERE / 'v1' / 'limits.bin').read_bytes()) for l in lines if not l.startswith(VIEWED)}
+    want = C.defaultdict(set); viewed(want); have = C.defaultdict(set)
+    for k, lines in roads.read((HERE / 'v1' / 'limits.bin').read_bytes()):
+        for l in lines:
+            if l.startswith(VIEWED): have[k].add(l)
+    if want == have: print('車道沒有變'); return
+    for l in (HERE / 'aerial.tsv').read_text().splitlines():
+        f = l.split('\t')
+        if len(f) not in (7, 8) or not (21.8 < float(f[1]) < 26.5 and 118 < float(f[2]) < 122.2 and 0 <= int(f[3]) < 360 and 1 <= len(f[5]) <= 6 and not set(f[5]) - set('.ln') and len(f[6]) == len(f[5]) - 1): raise SystemExit('內容不對：' + l)
+    before = other(); merge()
+    if other() != before: raise SystemExit('車道以外的內容變了，不更新')
+    j = json.loads((HERE / 'v1' / 'addons.json').read_text())
+    for name, v in {**j['files'], **j['more']}.items():
+        if hashlib.sha256((HERE / 'v1' / name).read_bytes()).hexdigest() != v: raise SystemExit('雜湊不對：' + name)
+
+
 def choose(rows, shift):
     """每個方向挑一組，前後一致的才留"""
     by = C.defaultdict(list); why = C.Counter()
     for r in rows:
         e, n = shift.get((int(r['lat'] * 100), int(r['lon'] * 100)), (0, 0)); h = math.radians(r['head']); at = e * math.cos(h) - n * math.sin(h)
         for back, g in enumerate(pick(r, shift)):
-            why['無' if g is None else g[3] or '可用'] += 1
+            why['無' if g is None else '模型看的不同' if g[3] in ('', SPARE) and len(g) > 8 and not g[8] else g[3] or '可用'] += 1
+            if g and len(g) > 8 and not g[8]: g = None
             by[r['name']].append(dict(r, head=(r['head'] + 180 * back) % 360, lanes=g[0] if g and g[3] in ('', SPARE) else '', div=g[1] if g else '', text=g[2] if g else '', bad=g[3] if g else '無', rest=g[7] if g and len(g) > 7 else 0, sure=bool(g) and centered(r, back, g), gap=g[4] - (-at if back else at) if g else 0, span=(g[4], g[5]) if g else None))
     keep = []
     for name, v in by.items():
@@ -570,4 +709,4 @@ def choose(rows, shift):
     print('位置', len(rows), dict(why.most_common()), '採用', len(keep)); return by, keep
 
 
-if __name__ == '__main__': dict(scan=scan, select=select, merge=merge)[sys.argv[1]](*sys.argv[2:])
+if __name__ == '__main__': dict(scan=scan, select=select, merge=merge, publish=publish, update=update)[sys.argv[1]](*sys.argv[2:])
