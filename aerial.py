@@ -136,8 +136,12 @@ def detect(im):
         k=int(np.argmax(free*np.maximum(med,depth*.5)*(free>.4)))
         if free[k]<=.4: break
         m=on[:,k]; a,b=max(0,k-2),k+3; yy=float(np.median(V[m,a:b].max(1))); ww=float(np.median(H[m,a:b].max(1)))
-        out.append(dict(x=round((k-M.shape[1]/2)*STEP,1),kind='d' if dash[k]>solid[k] or dash[k]>.7 else 's',frac=round(float(frac[k]),2),rho=round(float(rho[k]),2),y=round(yy,1),w=round(ww,1),yellow=yy>1.6 and yy>.1*ww))
+        out.append(dict(x=round((k-M.shape[1]/2)*STEP,1),kind='d' if dash[k]>solid[k] or dash[k]>.7 else 's',frac=round(float(frac[k]),2),rho=round(float(rho[k]),2),y=round(yy,1),w=round(ww,1)))
         free[max(0,k-6):k+7]=0
+    # 黃或白和同一張照片裡的其他標線比：整張偏暖時白線也帶黃，偏冷時黃線不明顯
+    hue=[o['y']/max(o['w'],1) for o in out if o['w']>12] or [0]; low,top=min(hue),max(hue); base=min(low,0)
+    for o in out:
+        h=o['y']/max(o['w'],1); o['yellow']=bool(o['y']>1.6 and h-base>.1 and h>.4*top and (h>.25 or h-low>.1))
     return d,sorted(out,key=lambda o:o['x'])
 
 
