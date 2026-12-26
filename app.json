@@ -1,10 +1,11 @@
 {
- "versionCode": 54,
- "versionName": "3.11.2",
- "file": "kualo-3.11.2.apk",
- "size": 59135459,
- "sha256": "13e615ec276f1fee869c8b73617eb7959e0aac691369364c6d121192d35d2047",
+ "versionCode": 55,
+ "versionName": "3.11.3",
+ "file": "kualo-3.11.3.apk",
+ "size": 59138243,
+ "sha256": "3c89f96aea10d6bb041138cd2347a253c7a46134d4469ab06a75cba3cb9f7e0a",
  "notes": [
+  "剛開始或停著時也會顯示路名",
   "右上角的車改成簡潔的線條圖案",
   "修正色點變灰、分不出顏色；每個顏色標上名稱",
   "行駛頁的風更接近選的顏色"
