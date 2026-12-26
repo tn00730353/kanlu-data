@@ -1,10 +1,11 @@
 {
- "versionCode": 56,
- "versionName": "3.11.4",
- "file": "kualo-3.11.4.apk",
- "size": 59832371,
- "sha256": "5ab8033791fbcbf4216a650210eb35d011f44f82deb8d70bc3e2c2d5b99aeaa5",
+ "versionCode": 57,
+ "versionName": "3.11.5",
+ "file": "kualo-3.11.5.apk",
+ "size": 59837915,
+ "sha256": "8d90604525760953c540d190d5a9b4073c26936a66122b81bdbc62c2b36bfed0",
  "notes": [
-  "內建全台重新看過的車道圖資，車道資料多了七成"
+  "打開看路或地圖時先靜音，開始導航或按「開始」才出聲",
+  "行駛頁右上角與通知可以隨時開關聲音"
  ]
 }
