@@ -1,11 +1,12 @@
 {
- "versionCode": 57,
- "versionName": "3.11.5",
- "file": "kualo-3.11.5.apk",
- "size": 59837915,
- "sha256": "8d90604525760953c540d190d5a9b4073c26936a66122b81bdbc62c2b36bfed0",
+ "versionCode": 58,
+ "versionName": "3.11.6",
+ "file": "kualo-3.11.6.apk",
+ "size": 59841536,
+ "sha256": "83518e03eec18f8dd8f8a4768839c18f7b5c9ef8e6ed051e9732aab4a0c0ec0e",
  "notes": [
   "打開看路或地圖時先靜音，開始導航或按「開始」才出聲",
-  "行駛頁右上角與通知可以隨時開關聲音"
+  "行駛頁右上角與通知可以隨時開關聲音",
+  "兩段式左轉改用官方標誌"
  ]
 }
