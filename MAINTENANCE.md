@@ -1,6 +1,8 @@
-# 每週更新步驟
+# 更新步驟
 
-1. `git pull`，看 `python3 tools.py upcoming` 與下方「上次查核」。
+`.github/workflows/watch.yml` 每天看一次下列官方來源（`watch.py`），和上次不同才開一則標題為「官方公告有變」的 issue，列出新增與移除的文字；它不會改圖資。沒有開著的 issue 就不必做下面的步驟。處理完把 issue 關掉。
+
+1. `git pull`，看開著的 issue、`python3 tools.py upcoming` 與下方「上次查核」。
 2. 逐一查看來源。頁面有更新日期的，日期沒變就跳過；有變才與 `python3 tools.py list <來源代碼或縣市>` 比對新增、移除、速限或項目變更。
 3. 搜尋各縣市「科技執法 新增」「測速照相 新增 啟用」最近一週的新聞與公告，確認出自警察局。
 4. 把變更寫成 `changes.tsv`（格式見 `tools.py`），`python3 tools.py apply changes.tsv`，刪掉該檔。

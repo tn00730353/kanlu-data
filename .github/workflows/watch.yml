@@ -1,0 +1,38 @@
+name: 公告有沒有變
+on:
+  schedule:
+    - cron: '17 21 * * *' # 台灣時間 05:17
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+concurrency: watch
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 和上次比對
+        run: |
+          mkdir -p old
+          if git fetch -q --depth 1 origin watch; then git archive FETCH_HEAD | tar -x -C old; fi
+          python3 watch.py old new report.md
+      - name: 有變就開通知，已經有還沒處理的就接在後面
+        if: hashFiles('report.md') != ''
+        run: |
+          head -c 60000 report.md > body.md
+          N=$(gh issue list --state open --search 'in:title 官方公告有變' --json number,author --jq '[.[]|select(.author.login|test("github-actions"))][0].number // empty')
+          if [ -n "$N" ]; then gh issue comment "$N" -F body.md; else gh issue create --title "官方公告有變 $(TZ=Asia/Taipei date +%m/%d)" --body-file body.md; fi
+      - name: 記下這次的內容（只留最新一份）
+        run: |
+          cd new
+          git init -q -b watch
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .
+          git commit -qm "公告內容 $(date -u +%F)"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" watch
