@@ -14,14 +14,14 @@ scan 可以中斷，再執行一次會接著做；先每隔一處看一次，再
 兩側都有邊界、中間都是路面才算一條車道，看不清楚的不記。高架下方、隧道、會和旁邊道路混淆的位置不判讀。
 aerial.tsv 每列：路名 緯度 經度 方向 拍攝年（照片上讀不出來時為 1） 各車道（. 一般 l 慢車道 n 禁行機車）相鄰車道線（s 實線 d 虛線）[e：右側白實線外還有一條路肩寬的路面]
 """
-import collections as C, hashlib, io, json, math, multiprocessing, os, struct, sys, tempfile, threading, time
+import collections as C, hashlib, io, json, math, multiprocessing, os, re, struct, sys, tempfile, threading, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as nd
 import urllib3
-import lanes_net, roads, tools
+import lanes_net, lanes_read, roads, tools
 from limits import VIEWED, meters, points, viewed
 
 HERE = Path(__file__).parent
@@ -303,14 +303,14 @@ class Ways:
 
 
 def look(job, net=False):
-    """一個位置裡所有可能的車道組合；雙向道路兩個方向分開。net 時另外回傳要給模型看的影像與各條標線"""
+    """一個位置裡所有可能的車道組合；雙向道路兩個方向分開。net 時另外回傳要給模型看的影像與各條標線（量不出來的是 None）"""
     *where, one = job; im = straighten(*where).astype(np.uint8); out = []; views = []
     for back in (False,) if one else (False, True):
         side = im[::-1, ::-1] if back else im
         try: road = Road(side); found = groups(side, one, road)
         except (IndexError, ValueError): road, found = None, []
         out.append([[g['lanes'], g['div'], g['text'], g['why'], g['xs'][0], g['xs'][-1], g['yellow'], g['rest']] for g in found])
-        if net: views.append((lanes_net.small(road.f), [g['lines'] for g in found]) if any(g['why'] in ('', SPARE) for g in found) else None)
+        if net: views.append((lanes_net.small(road.f if road else profile(side, np.zeros(len(side)))), [g['lines'] for g in found] if any(g['why'] in ('', SPARE) for g in found) else None))
     return (out, views) if net else out
 
 
@@ -331,8 +331,8 @@ def agree(p, lines):
 def line(j, r): return '\t'.join([j['name'], str(j['lat']), str(j['lon']), str(j['way']), str(j['head']), str(int(j['one'])), str(j['total']), str(j['size']), json.dumps(j['off']), json.dumps(r, ensure_ascii=False, separators=(',', ':'))]) + '\n'
 
 
-def work(ways, jobs, cpu, write, until=math.inf, net=None):
-    """下載與判讀同時進行，各自最多排 200 個；回傳下載失敗幾處。net：標線模型，結果附在每一組的最後（相同為 1）"""
+def work(ways, jobs, cpu, write, until=math.inf, net=None, views=None):
+    """下載與判讀同時進行，各自最多排 200 個；回傳下載失敗幾處。net：標線模型，結果附在每一組的最後（相同為 1）；views：留下每個位置的影像 {(緯度, 經度, 路, 方向): 影像}"""
     def fetch(j):
         try:
             for q in straighten(ways.ways[j['way']][1], j['start'], j['size'], step=.5, only=True): load_tile(*q)
@@ -341,10 +341,11 @@ def work(ways, jobs, cpu, write, until=math.inf, net=None):
     lost = 0; held = []
 
     def check():
-        p = iter(net(np.stack([v[0] for _, _, views in held for v in views if v] or [np.zeros((*lanes_net.SIZE, 3), np.uint8)])))
-        for j, r, views in held:
-            for side, v in zip(r, views):
-                if not v: continue
+        p = iter(net(np.stack([v[0] for _, _, seen in held for v in seen if v[1]] or [np.zeros((*lanes_net.SIZE, 3), np.uint8)])))
+        for j, r, seen in held:
+            for back, (side, v) in enumerate(zip(r, seen)):
+                if views is not None: views[j['lat'], j['lon'], str(j['way']), back] = v[0]
+                if not v[1]: continue
                 q = next(p)
                 for g, lines in zip(side, v[1]): g.append(int(agree(q, lines)))
             write(j, r)
@@ -545,9 +546,44 @@ def lines_of(source, names, boxes):
     return out
 
 
-def gather(source, rows, boxes, cpu=None):
+def read_more(rows, shift, by, keep, views, reader):
+    """量不出來的位置交給判讀模型；把握夠高、而且前後的結果都一樣才採用，直接加進 keep"""
+    held = {(r['lat'], r['lon'], r['way'][1], r['head']) for r in keep}; todo = []
+    for v in by.values():
+        for r in v:
+            x = views.get((r['lat'], r['lon'], r['way'][1], r['back']))
+            if x is None or (r['lat'], r['lon'], r['way'][1], r['head']) in held: continue
+            e, n = shift.get((int(r['lat'] * 100), int(r['lon'] * 100)), (0, 0)); h = math.radians(r['head']); at = e * math.cos(h) - n * math.sin(h)
+            off = [(-s if r['back'] else s) + at for s in r['off']][:4]; todo.append((r, x, [at, float(r['one'])] + off + [lanes_read.NONE] * (4 - len(off))))
+    got = []
+    for i in range(0, len(todo), 512):
+        part = todo[i:i + 512]
+        for (r, _, _), g in zip(part, reader(np.stack([t[1] for t in part]), np.array([t[2] for t in part], np.float32))):
+            if g and g[2] >= READ[0]: got.append((r, g))
+    both = C.defaultdict(list); put = 0
+    for r in keep: both[r['name']].append((r, r['lanes'], 1.))
+    for r, g in got: both[r['name']].append((r, g[0], g[2]))
+    for r, g in got:
+        near = [(d, l) for q, l, sure in both[r['name']] if q is not r and turn(q['head'], r['head']) < 40 and (d := meters(r['lat'], r['lon'], q['lat'], q['lon'])) < 200]; same = sum(l == g[0] for _, l in near)
+        # 量到的和讀到的不同時不採用
+        if r['lanes'] and r['lanes'] != g[0] or same * 4 < len(near) * 3 or not same and g[2] < READ[1] or any(l != g[0] and d < 60 for d, l in near): continue
+        r.update(lanes=g[0], div=g[1], text='', bad='', rest=0); keep.append(r); put += 1
+    print('模型讀到', len(got), '／', len(todo), '採用', put, flush=True)
+
+
+# 判讀模型的把握要多高才採用：前後有相同結果時、旁邊都沒有結果時
+READ = .9, .97
+# 汽車專用的快速公路：最外側兩條實線之間是路肩，不是慢車道
+FAST = re.compile('快速公路|快速道路|中投公路')
+
+
+def gather(source, rows, boxes, cpu=None, views=None, reader=None):
     """採用的車道，寫成 aerial.tsv 的列；另回傳每條路所有位置的結果"""
-    shift = shifts(rows); by, keep = choose(rows, shift); year = years(boxes, cpu); lines = lines_of(source, {r['name'] for r in keep}, boxes)
+    shift = shifts(rows); by, keep = choose(rows, shift)
+    if reader: read_more(rows, shift, by, keep, views, reader)
+    for r in keep:
+        if r['one'] and r['lanes'][-1:] == 'l' and len(r['lanes']) > 1 and FAST.search(r['name']): r.update(lanes=r['lanes'][:-1], div=r['div'][:-1], text=r['text'][:-1], bad=SPARE, rest=APRON[0])
+    year = years(boxes, cpu); lines = lines_of(source, {r['name'] for r in keep}, boxes)
     held = C.defaultdict(list)
     for r in keep: held[r['name']].append(r)
     out = []
@@ -602,7 +638,7 @@ def merge():
 
 # 雲端定期更新：0.02 度一格，記下航照圖磚的雜湊，換了新影像或判讀方法改版就重看那一格
 CELL, BLOCK, SIDE = 50, 8, .006
-METHOD = '2'  # 判讀方法或模型改了就加一，之後幾次執行會把全部重看一遍
+METHOD = '3'  # 判讀方法或模型改了就加一，之後幾次執行會把全部重看一遍
 CELLS = HERE / 'aerial_cells.tsv'
 
 
@@ -641,19 +677,19 @@ def update(source, seconds, kinds='PST', most='9999'):
     print('格子', len(cells), '有新航照', len(fresh), '還沒用目前方法看過', len(old), round(time.time() - t0), '秒', flush=True)
     blocks = C.defaultdict(set)
     for c in fresh | old: blocks[c[0] // BLOCK, c[1] // BLOCK].add(c)
-    order = sorted(blocks, key=lambda b: (-len(blocks[b] & fresh), -len(blocks[b]), b))[:int(most)]; net = lanes_net.Net(); done = lost = 0; lines = target.read_text().splitlines(); first = len(lines); cell = lambda f: (math.floor(float(f[1]) * CELL), math.floor(float(f[2]) * CELL))
+    order = sorted(blocks, key=lambda b: (-len(blocks[b] & fresh), -len(blocks[b]), b))[:int(most)]; net = lanes_net.Net(); reader = lanes_read.Reader(); done = lost = 0; lines = target.read_text().splitlines(); first = len(lines); cell = lambda f: (math.floor(float(f[1]) * CELL), math.floor(float(f[2]) * CELL))
     with ProcessPoolExecutor(os.cpu_count(), mp_context=multiprocessing.get_context('spawn')) as cpu:
         for b in order:
             if time.time() > until: break
-            due = blocks[b]; a, o = [c[0] for c in due], [c[1] for c in due]; box = min(a) / CELL - SIDE, (max(a) + 1) / CELL + SIDE, min(o) / CELL - SIDE, (max(o) + 1) / CELL + SIDE; ways = Ways(source, box); text = []
+            due = blocks[b]; a, o = [c[0] for c in due], [c[1] for c in due]; box = min(a) / CELL - SIDE, (max(a) + 1) / CELL + SIDE, min(o) / CELL - SIDE, (max(o) + 1) / CELL + SIDE; ways = Ways(source, box); text = []; views = {}
             # 邊緣多看一點，前後才比得出一不一致
             wide = lambda j: any((math.floor((j['lat'] + u) * CELL), math.floor((j['lon'] + v) * CELL)) in due for u in (-SIDE, 0, SIDE) for v in (-SIDE, 0, SIDE))
-            jobs = [j for j in ways.jobs(kinds, box) if (not j['odd'] or j['last']) and wide(j)]; fail = work(ways, jobs, cpu, lambda j, r: text.append(line(j, r)), net=net); n = len(jobs); rows = parse(text); held = C.defaultdict(list); seen = C.defaultdict(list)
+            jobs = [j for j in ways.jobs(kinds, box) if (not j['odd'] or j['last']) and wide(j)]; fail = work(ways, jobs, cpu, lambda j, r: text.append(line(j, r)), net=net, views=views); n = len(jobs); rows = parse(text); held = C.defaultdict(list); seen = C.defaultdict(list)
             for r in choose(rows, shifts(rows))[1]: held[r['name']].append((r['lat'], r['lon'], r['head']))
             for r in rows: seen[r['way'][1]].append((r['lat'], r['lon']))
-            jobs = [j for j in ways.jobs(kinds, box, held) if wide(j) and not any(meters(j['lat'], j['lon'], *q) < 15 for q in seen[str(j['way'])])]; fail += work(ways, jobs, cpu, lambda j, r: text.append(line(j, r)), net=net); n += len(jobs)
+            jobs = [j for j in ways.jobs(kinds, box, held) if wide(j) and not any(meters(j['lat'], j['lon'], *q) < 15 for q in seen[str(j['way'])])]; fail += work(ways, jobs, cpu, lambda j, r: text.append(line(j, r)), net=net, views=views); n += len(jobs)
             if fail > n * .02: lost += 1; print('下載不完整，下次再看', b, fail, n, flush=True); continue
-            new, by = gather(source, parse(text), [box], cpu) if text else ([], {}); new = [l for l in new if cell(l.split('\t')) in due]; before = [l for l in lines if cell(l.split('\t')) in due]
+            new, by = gather(source, parse(text), [box], cpu, views, reader) if text else ([], {}); new = [l for l in new if cell(l.split('\t')) in due]; before = [l for l in lines if cell(l.split('\t')) in due]
             # 新航照被樹或車擋住、看不出來的地方，用目前方法看過的舊結果先留著（年份照舊）；新的看出來不同就換掉
             near = lambda f, r, far: turn(int(f[3]), r[2]) < 45 and meters(float(f[1]), float(f[2]), r[0], r[1]) < far; got = C.defaultdict(list); stay = []; here = {w[0][0] or w[0][1] for w in ways.ways}
             for l in new: f = l.split('\t'); got[f[0]].append((float(f[1]), float(f[2]), int(f[3])))
@@ -694,7 +730,7 @@ def choose(rows, shift):
         for back, g in enumerate(pick(r, shift)):
             why['無' if g is None else '模型看的不同' if g[3] in ('', SPARE) and len(g) > 8 and not g[8] else g[3] or '可用'] += 1
             if g and len(g) > 8 and not g[8]: g = None
-            by[r['name']].append(dict(r, head=(r['head'] + 180 * back) % 360, lanes=g[0] if g and g[3] in ('', SPARE) else '', div=g[1] if g else '', text=g[2] if g else '', bad=g[3] if g else '無', rest=g[7] if g and len(g) > 7 else 0, sure=bool(g) and centered(r, back, g), gap=g[4] - (-at if back else at) if g else 0, span=(g[4], g[5]) if g else None))
+            by[r['name']].append(dict(r, back=back, head=(r['head'] + 180 * back) % 360, lanes=g[0] if g and g[3] in ('', SPARE) else '', div=g[1] if g else '', text=g[2] if g else '', bad=g[3] if g else '無', rest=g[7] if g and len(g) > 7 else 0, sure=bool(g) and centered(r, back, g), gap=g[4] - (-at if back else at) if g else 0, span=(g[4], g[5]) if g else None))
     keep = []
     for name, v in by.items():
         for r in v:
