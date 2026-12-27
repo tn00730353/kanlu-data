@@ -1,12 +1,10 @@
 {
- "versionCode": 59,
- "versionName": "3.11.7",
- "file": "kualo-3.11.7.apk",
- "size": 59841500,
- "sha256": "5fb21e8ab9457f764b883164f28895e6f8f24d9a11c0791739e174a03afee34a",
+ "versionCode": 60,
+ "versionName": "3.11.8",
+ "file": "kualo-3.11.8.apk",
+ "size": 59879776,
+ "sha256": "c5f32e13248deca76fe24eb16156772d123bc9ce899ca3c7d1d7ec7ff2d4632a",
  "notes": [
-  "音量改成跟著手機的媒體音量，看路只留小聲一點、一般、大聲一點",
-  "打開看路或地圖時先靜音，開始導航或按「開始」才出聲",
-  "兩段式左轉改用官方標誌"
+  "換上新的 LOGO"
  ]
 }
