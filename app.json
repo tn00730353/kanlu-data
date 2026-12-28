@@ -1,10 +1,12 @@
 {
- "versionCode": 66,
- "versionName": "3.16.1",
- "file": "kualo-3.16.1.apk",
- "size": 51396843,
- "sha256": "f1343f1920fe1859f8094e98cd0951f2d5aaa7adbab60dfe4b2f272489ba7c5b",
+ "versionCode": 67,
+ "versionName": "3.16.2",
+ "file": "kualo-3.16.2.apk",
+ "size": 51158895,
+ "sha256": "716ffdee92aa13b1f76b04a8e5a0dd34f8d4915b669902ac985c044023ddf79c",
  "notes": [
+  "播報聲音有名字了：阿宏、阿財叔、怡君、詩涵",
+  "修正「總長」唸成「總廠」",
   "超速播報改成先報車速，再講已超速與速限"
  ]
 }
