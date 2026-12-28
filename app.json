@@ -1,10 +1,13 @@
 {
- "versionCode": 60,
- "versionName": "3.11.8",
- "file": "kualo-3.11.8.apk",
- "size": 59879776,
- "sha256": "c5f32e13248deca76fe24eb16156772d123bc9ce899ca3c7d1d7ec7ff2d4632a",
+ "versionCode": 61,
+ "versionName": "3.12.0",
+ "file": "kualo-3.12.0.apk",
+ "size": 59893012,
+ "sha256": "a2858ec4180d7d8de875fe38a5993946d1234fbf3f68a350af6e5b56f10c1b0a",
  "notes": [
-  "換上新的 LOGO"
+  "支援更多導航 App，開始導航就啟動",
+  "步行、自行車、大眾運輸導航不啟動",
+  "導航寫明開車或機車時，自動換成同一種模式",
+  "通知上可以直接切換汽車、機車"
  ]
 }
