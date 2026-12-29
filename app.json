@@ -1,12 +1,12 @@
 {
- "versionCode": 74,
- "versionName": "1.0.3",
- "file": "kualo-1.0.3.apk",
- "size": 50968375,
- "sha256": "282165a1abbd71097fc150c9e60daff1c809ef224a78fa68d9dae9876b339120",
+ "versionCode": 76,
+ "versionName": "1.0.5",
+ "file": "kualo-1.0.5.apk",
+ "size": 50971291,
+ "sha256": "1c4d7857bac97ec509be462e599c40e3ad1b480d810356a9dc7e815560f59150",
  "notes": [
-  "新圖示",
-  "連按切換汽車、機車時，只唸最後選的那一個",
+  "支援 Android 16 的即時動態，包括三星 Now Bar",
+  "小米超級島和手環同步維持不變",
   "從 3.16 以前的舊版過來，要到 kualo.pages.dev 重新下載安裝，再移除舊的看路"
  ]
 }
