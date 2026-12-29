@@ -1,13 +1,13 @@
 {
- "versionCode": 70,
- "versionName": "3.16.5",
- "file": "kualo-3.16.5.apk",
+ "versionCode": 71,
+ "versionName": "1.0.0",
+ "file": "kualo-1.0.0.apk",
  "size": 51160099,
- "sha256": "ba1edfc46d3a50ce6ba8c2b5c7df7ce96877d288704445f712941fc6af1f1812",
+ "sha256": "17c48b1f41ca67f644127e07fc20359fccaf3cc3252f87dc392d321891d28230",
  "notes": [
   "這一版不能直接更新：請到 kualo.pages.dev 重新下載安裝",
   "裝好新版、開好權限後，再移除舊的看路",
   "設定和自己標的測速點不會帶過去，請先記下來",
-  "手環也要換成 3.6.1，手機和手環一起換才連得起來"
+  "手環也要換成 1.0.0，手機和手環一起換才連得起來"
  ]
 }
