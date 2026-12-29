@@ -1,11 +1,11 @@
 {
- "versionCode": 73,
- "versionName": "1.0.2",
- "file": "kualo-1.0.2.apk",
- "size": 50973283,
- "sha256": "7d4014ed34738d60aa6e7172584f6e9384d6e507ae13402e87f9b3cceb103d92",
+ "versionCode": 74,
+ "versionName": "1.0.3",
+ "file": "kualo-1.0.3.apk",
+ "size": 50968375,
+ "sha256": "282165a1abbd71097fc150c9e60daff1c809ef224a78fa68d9dae9876b339120",
  "notes": [
-  "圖示換成單色",
+  "新圖示",
   "連按切換汽車、機車時，只唸最後選的那一個",
   "從 3.16 以前的舊版過來，要到 kualo.pages.dev 重新下載安裝，再移除舊的看路"
  ]
