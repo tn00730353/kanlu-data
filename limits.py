@@ -204,7 +204,7 @@ def views():
     p = V / 'limits.bin'; old = p.read_bytes(); cells = C.defaultdict(set)
     for k, v in roads.read(old): cells[k] = {l for l in v if not l.startswith(VIEWED)}
     print('判讀的車道', viewed(cells), '列')
-    pack = roads.Pack(); pack.roads = struct.unpack_from('>iiqiiq', old)[3]; pack.cells = {k: sorted(v) for k, v in cells.items()}
+    pack = roads.Pack(); pack.roads = struct.unpack_from('>iiqiiq', old)[3]; pack.cells = {k: sorted(v) for k, v in cells.items() if v}
     now = int(time.time() * 1000); data = pack.data(now); p.write_bytes(data)
     f = V / 'addons.json'; j = json.loads(f.read_text()); j['generatedAt'] = now; j['more']['limits.bin'] = hashlib.sha256(data).hexdigest(); f.write_text(json.dumps(j, ensure_ascii=False, indent=1))
 
