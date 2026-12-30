@@ -41,7 +41,8 @@ def points(text):
     return out
 
 
-VIEWED = 'S\t#參考 '
+COUNTED = 'S\t#車道 '   # 車道數看得出來、慢車道還不確定（count.tsv 末欄 u）：App 註明「慢車道未確認」，舊版 App 會略過
+VIEWED = ('S\t#參考 ', COUNTED)
 
 
 def street():
@@ -51,7 +52,7 @@ def street():
 
 def photos(name):
     path = Path(__file__).parent / name
-    return [f[:8] if f[7] else f[:7] for f in (l.split('\t') for l in path.read_text().splitlines())] if path.exists() else []
+    return [f[:8] if f[7:] and f[7] else f[:7] for f in (l.split('\t') for l in path.read_text().splitlines())] if path.exists() else []
 
 
 def viewed(cells):
@@ -60,10 +61,16 @@ def viewed(cells):
     # 路口攝影機（camera.tsv）最新，也有人核對過：同一條路、同方向、50 公尺內的舊判讀不用
     camera = photos('camera.tsv')
     old = lambda f: any(f[0] == c[0] and meters(float(f[1]), float(f[2]), float(c[1]), float(c[2])) < 50 and abs((float(f[3]) - float(c[3]) + 180) % 360 - 180) < 45 for c in camera)
-    for f in [f for f in rows + street() if not old(f)] + camera:
+    # count.tsv：車道數和慢車道分開判讀的；四十公尺內同路同方向已經有別的判讀時不用
+    use = [f for f in rows + street() if not old(f)] + camera; near = C.defaultdict(list)
+    for f in use: near[f[0], round(float(f[1]) * 1000), round(float(f[2]) * 1000)].append(f)
+    def taken(f):
+        a, o = float(f[1]), float(f[2]); x, y = round(a * 1000), round(o * 1000)
+        return any(meters(a, o, float(g[1]), float(g[2])) < 40 and abs((float(f[3]) - float(g[3]) + 180) % 360 - 180) < 45 for i in (-1, 0, 1) for j in (-1, 0, 1) for g in near.get((f[0], x + i, y + j), ()))
+    for f in use + [f for f in photos('count.tsv') if not taken(f)]:
         lat, lon = float(f[1]), float(f[2])
         for k in {roads.key(lat + a, lon + o) for a in (-.0008, 0, .0008) for o in (-.0008, 0, .0008)}:
-            if roads.inside(k): cells[k].add(VIEWED + '\t'.join(f)); n += 1
+            if roads.inside(k): cells[k].add((COUNTED if f[7:] == ['u'] else VIEWED[0]) + '\t'.join(f)); n += 1
     return n
 
 
