@@ -46,14 +46,21 @@ VIEWED = 'S\t#參考 '
 
 def street():
     """street.tsv：看 Panoramax 街景照片記下的車道；最後一欄是照片編號，不寫進圖資"""
-    path = Path(__file__).parent / 'street.tsv'
+    return photos('street.tsv')
+
+
+def photos(name):
+    path = Path(__file__).parent / name
     return [f[:8] if f[7] else f[:7] for f in (l.split('\t') for l in path.read_text().splitlines())] if path.exists() else []
 
 
 def viewed(cells):
     """aerial.tsv 由航照、street.tsv 由街景判讀的車道，寫進 70 公尺內碰得到的每一格"""
     here, n = Path(__file__).parent, 0; rows = [l.split('\t') for l in (here / 'aerial.tsv').read_text().splitlines()] if (here / 'aerial.tsv').exists() else []
-    for f in rows + street():
+    # 路口攝影機（camera.tsv）最新，也有人核對過：同一條路、同方向、50 公尺內的舊判讀不用
+    camera = photos('camera.tsv')
+    old = lambda f: any(f[0] == c[0] and meters(float(f[1]), float(f[2]), float(c[1]), float(c[2])) < 50 and abs((float(f[3]) - float(c[3]) + 180) % 360 - 180) < 45 for c in camera)
+    for f in [f for f in rows + street() if not old(f)] + camera:
         lat, lon = float(f[1]), float(f[2])
         for k in {roads.key(lat + a, lon + o) for a in (-.0008, 0, .0008) for o in (-.0008, 0, .0008)}:
             if roads.inside(k): cells[k].add(VIEWED + '\t'.join(f)); n += 1
@@ -180,6 +187,17 @@ def turns():
     rest = {k: [l for l in v if l not in new.get(k, ())] for k, v in rest.items()}
     pack = roads.Pack(); pack.roads = struct.unpack_from('>iiqiiq', old)[3]
     pack.cells = {k: sorted(rest.get(k, []) + list(new.get(k, ()))) for k in {*rest, *new}}
+    now = int(time.time() * 1000); data = pack.data(now); p.write_bytes(data)
+    f = V / 'addons.json'; j = json.loads(f.read_text()); j['generatedAt'] = now; j['more']['limits.bin'] = hashlib.sha256(data).hexdigest(); f.write_text(json.dumps(j, ensure_ascii=False, indent=1))
+
+
+def views():
+    """只重新併入判讀的車道，其他內容一字不動：python3 -c "import limits; limits.views()"
+    """
+    p = V / 'limits.bin'; old = p.read_bytes(); cells = C.defaultdict(set)
+    for k, v in roads.read(old): cells[k] = {l for l in v if not l.startswith(VIEWED)}
+    print('判讀的車道', viewed(cells), '列')
+    pack = roads.Pack(); pack.roads = struct.unpack_from('>iiqiiq', old)[3]; pack.cells = {k: sorted(v) for k, v in cells.items()}
     now = int(time.time() * 1000); data = pack.data(now); p.write_bytes(data)
     f = V / 'addons.json'; j = json.loads(f.read_text()); j['generatedAt'] = now; j['more']['limits.bin'] = hashlib.sha256(data).hexdigest(); f.write_text(json.dumps(j, ensure_ascii=False, indent=1))
 
