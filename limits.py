@@ -160,8 +160,13 @@ def turning(line):
     return float(f[0]), float(f[1]), int(f[4]) if len(f) > 4 else 0
 
 
+def seen():
+    """路口攝影機看到有待轉區的路口（box_seen.tsv）"""
+    return [(float(f[0]), float(f[1])) for f in (l.split('\t') for l in open(Path(__file__).parent / 'box_seen.tsv', encoding='utf-8') if l[0] != '#')]
+
+
 def turns():
-    """只重新併入左轉的兩份路口清單，其他內容一字不動：python3 -c "import limits; limits.turns()\""""
+    """只重新併入左轉的兩份路口清單和攝影機看到的待轉區，其他內容一字不動：python3 -c "import limits; limits.turns()\""""
     p = V / 'limits.bin'; old = p.read_bytes(); cells = C.defaultdict(list, dict(roads.read(old))); mine = ('S\t#直左\t', 'S\t#兩段\t')
     rest = {k: [l for l in v if not l.startswith(mine)] for k, v in cells.items()}; new = C.defaultdict(set)
     for name, mark in (('direct_left.tsv', '#直左'), ('two_stage.tsv', '#兩段')):
@@ -170,6 +175,9 @@ def turns():
             a, o, side = turning(l)
             for k in {roads.key(a + i, o + j) for i in (-.003, 0, .003) for j in (-.003, 0, .003)}:
                 if roads.inside(k): new[k].add(f'S\t{mark}\t{a:.5f}\t{o:.5f}\t{side}\t0')
+    for a, o in seen():
+        for k in {roads.key(a + i, o + j) for i in (-.003, 0, .003) for j in (-.003, 0, .003)}: new[k].add(f'S\t#待轉\t{a:.5f}\t{o:.5f}\t0\t0')
+    rest = {k: [l for l in v if l not in new.get(k, ())] for k, v in rest.items()}
     pack = roads.Pack(); pack.roads = struct.unpack_from('>iiqiiq', old)[3]
     pack.cells = {k: sorted(rest.get(k, []) + list(new.get(k, ()))) for k in {*rest, *new}}
     now = int(time.time() * 1000); data = pack.data(now); p.write_bytes(data)
@@ -241,7 +249,8 @@ def main(source, tainan, *archives):
     for at in spots:
         if any(meters(*at, *q) < 40 for q in boxes): continue
         boxes.append(at); put(f'S\t#待轉\t{at[0]:.5f}\t{at[1]:.5f}\t0\t0', *at, .003)
-    print('待轉區路口', len(boxes))
+    for at in seen(): put(f'S\t#待轉\t{at[0]:.5f}\t{at[1]:.5f}\t0\t0', *at, .003)
+    print('待轉區路口', len(boxes), '攝影機', len(seen()))
     for l in open(Path(__file__).parent / 'direct_left.tsv', encoding='utf-8'):
         if l[0] != '#': a, o, side = turning(l); put(f'S\t#直左\t{a:.5f}\t{o:.5f}\t{side}\t0', a, o, .003)
     for l in open(Path(__file__).parent / 'two_stage.tsv', encoding='utf-8'):
