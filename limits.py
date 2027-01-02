@@ -219,7 +219,7 @@ def turns():
         for k in {roads.key(a + i, o + j) for i in (-.003, 0, .003) for j in (-.003, 0, .003)}:
             if roads.inside(k): new[k].add(line)
     pack = roads.Pack(); pack.roads = struct.unpack_from('>iiqiiq', old)[3]
-    pack.cells = {k: sorted(rest.get(k, []) + list(new.get(k, ()))) for k in {*rest, *new}}
+    pack.cells = {k: v for k in {*rest, *new} if (v := sorted(rest.get(k, []) + list(new.get(k, ()))))}  # 空的格不寫
     now = int(time.time() * 1000); data = pack.data(now); p.write_bytes(data)
     f = V / 'addons.json'; j = json.loads(f.read_text()); j['generatedAt'] = now; j['more']['limits.bin'] = hashlib.sha256(data).hexdigest(); f.write_text(json.dumps(j, ensure_ascii=False, indent=1))
 
