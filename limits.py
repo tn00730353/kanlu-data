@@ -179,9 +179,35 @@ def seen():
     return [(float(f[0]), float(f[1])) for f in (l.split('\t') for l in open(Path(__file__).parent / 'box_seen.tsv', encoding='utf-8') if l[0] != '#')]
 
 
+def hooks():
+    """待轉區的列：{(列, 緯, 經)}。空照看過的路口分方向寫（box_aerial.tsv），事故登記（box_accident.tsv）和攝影機（box_seen.tsv）的不分方向
+
+    事故登記的路口空照也看過時：看得出沒有的那幾個方向不提醒，其餘方向照樣提醒；空照說整個路口都沒有時，兩邊不一致，維持只請騎士留意。
+    """
+    here = Path(__file__).parent; read = lambda n: [l.rstrip('\n').split('\t') for l in open(here / n, encoding='utf-8') if l[0] != '#']
+    crossing = C.defaultdict(list); out = set()
+    for a, o, side, got, *_ in read('box_aerial.tsv'): crossing[float(a), float(o)].append((int(side), got))
+    near = C.defaultdict(list)
+    for a, o in crossing: near[int(a * 1000), int(o * 1000)].append((a, o))
+    known = C.defaultdict(set)
+    for a, o in {(float(f[0]), float(f[1])) for f in read('box_accident.tsv')} | set(seen()):
+        close = [q for i in (-1, 0, 1) for j in (-1, 0, 1) for q in near.get((int(a * 1000) + i, int(o * 1000) + j), ()) if meters(a, o, *q) < 45]
+        same = [q for q in close if any(got != '無' for _, got in crossing[q])]
+        if not same: out.add((f'S\t#待轉\t{a:.5f}\t{o:.5f}\t0\t0', a, o))
+        for q in same: known[q].add((a, o))
+        if not same:
+            for q in close: known[q].add(None)
+    for (a, o), sides in crossing.items():
+        if None in known[a, o]: continue
+        for side, got in sides:
+            if got == '無': out.add((f'S\t#無待轉\t{a:.5f}\t{o:.5f}\t{side}\t0', a, o))
+            elif got == '有' or known[a, o]: out.add((f'S\t#待轉\t{a:.5f}\t{o:.5f}\t{side}\t0', a, o))
+    return out
+
+
 def turns():
-    """只重新併入左轉的兩份路口清單和攝影機看到的待轉區，其他內容一字不動：python3 -c "import limits; limits.turns()\""""
-    p = V / 'limits.bin'; old = p.read_bytes(); cells = C.defaultdict(list, dict(roads.read(old))); mine = ('S\t#直左\t', 'S\t#兩段\t')
+    """只重新併入左轉的兩份路口清單和待轉區，其他內容一字不動：python3 -c "import limits; limits.turns()\""""
+    p = V / 'limits.bin'; old = p.read_bytes(); cells = C.defaultdict(list, dict(roads.read(old))); mine = ('S\t#直左\t', 'S\t#兩段\t', 'S\t#待轉\t', 'S\t#無待轉\t')
     rest = {k: [l for l in v if not l.startswith(mine)] for k, v in cells.items()}; new = C.defaultdict(set)
     for name, mark in (('direct_left.tsv', '#直左'), ('two_stage.tsv', '#兩段')):
         for l in open(Path(__file__).parent / name, encoding='utf-8'):
@@ -189,9 +215,9 @@ def turns():
             a, o, side = turning(l)
             for k in {roads.key(a + i, o + j) for i in (-.003, 0, .003) for j in (-.003, 0, .003)}:
                 if roads.inside(k): new[k].add(f'S\t{mark}\t{a:.5f}\t{o:.5f}\t{side}\t0')
-    for a, o in seen():
-        for k in {roads.key(a + i, o + j) for i in (-.003, 0, .003) for j in (-.003, 0, .003)}: new[k].add(f'S\t#待轉\t{a:.5f}\t{o:.5f}\t0\t0')
-    rest = {k: [l for l in v if l not in new.get(k, ())] for k, v in rest.items()}
+    for line, a, o in hooks():
+        for k in {roads.key(a + i, o + j) for i in (-.003, 0, .003) for j in (-.003, 0, .003)}:
+            if roads.inside(k): new[k].add(line)
     pack = roads.Pack(); pack.roads = struct.unpack_from('>iiqiiq', old)[3]
     pack.cells = {k: sorted(rest.get(k, []) + list(new.get(k, ()))) for k in {*rest, *new}}
     now = int(time.time() * 1000); data = pack.data(now); p.write_bytes(data)
@@ -273,8 +299,9 @@ def main(source, tainan, *archives):
     boxes = []
     for at in spots:
         if any(meters(*at, *q) < 40 for q in boxes): continue
-        boxes.append(at); put(f'S\t#待轉\t{at[0]:.5f}\t{at[1]:.5f}\t0\t0', *at, .003)
-    for at in seen(): put(f'S\t#待轉\t{at[0]:.5f}\t{at[1]:.5f}\t0\t0', *at, .003)
+        boxes.append(at)
+    (Path(__file__).parent / 'box_accident.tsv').write_text('# 交通事故資料登記發生在機車待轉區的路口（有號誌）：緯度、經度。不分方向\n' + ''.join(f'{a:.5f}\t{o:.5f}\n' for a, o in sorted(boxes)), encoding='utf-8')
+    for line, a, o in hooks(): put(line, a, o, .003)
     print('待轉區路口', len(boxes), '攝影機', len(seen()))
     for l in open(Path(__file__).parent / 'direct_left.tsv', encoding='utf-8'):
         if l[0] != '#': a, o, side = turning(l); put(f'S\t#直左\t{a:.5f}\t{o:.5f}\t{side}\t0', a, o, .003)
