@@ -8,6 +8,7 @@ python3 tools.py apply changes.tsv        套用變更並更新 addons.json
 changes.tsv 每列一筆，Tab 分隔：
   +  緯度 經度 速限(不明填0) 地址（取締項目） 方向(可空) 種類 來源 [啟用日 yyyy-MM-dd 或 ?]
   -  緯度 經度 地址        （三者都要與現有資料完全相同）
+moved.tsv 是每日彙整裡位置標錯的點（地址、原緯度、原經度、正確緯度、正確經度），寫進 extra.bin 尾端，以「=」開頭；舊版 App 會略過。
 種類：1 固定測速、2 闖紅燈、7 闖紅燈及測速、4 科技執法、8 區間測速、16 移動式測速常見地點
 """
 import gzip, hashlib, json, math, re, sys, time
@@ -21,7 +22,23 @@ MORE = ("limits.bin",)
 
 
 def load():
-    return [l.split("\t") for l in gzip.decompress((V / "extra.bin").read_bytes()).decode().split("\n") if l]
+    return [l.split("\t") for l in gzip.decompress((V / "extra.bin").read_bytes()).decode().split("\n") if l and l[0] != "="]
+
+
+def moves():
+    path = Path(__file__).parent / "moved.tsv"
+    rows = [l.split("\t") for l in path.read_text().splitlines()] if path.exists() else []
+    for r in rows:
+        assert len(r) == 5 and all(21.8 <= float(a) <= 26.5 and 118.1 <= float(o) <= 122.2 for a, o in (r[1:3], r[3:5])), r
+    return [["=", *r] for r in rows]
+
+
+def save(rows):
+    for r in rows:
+        assert len(r) in (8, 9), r
+    with open(V / "extra.bin", "wb") as raw, gzip.GzipFile("", "wb", 9, raw, mtime=0) as g:
+        g.write("\n".join("\t".join(r) for r in rows + moves()).encode())
+    manifest()
 
 
 def meters(a, b):
@@ -59,11 +76,7 @@ def apply(path):
         else:
             raise SystemExit("看不懂：" + line)
     assert len(rows) > before * 0.95, "一次刪太多，先人工確認"
-    for r in rows:
-        assert len(r) in (8, 9), r
-    with open(V / "extra.bin", "wb") as raw, gzip.GzipFile("", "wb", 9, raw, mtime=0) as g:
-        g.write("\n".join("\t".join(r) for r in rows).encode())
-    manifest()
+    save(rows)
     print(before, "→", len(rows))
 
 
