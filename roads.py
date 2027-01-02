@@ -135,7 +135,9 @@ class Pack:
     def data(self, date):
         body, index, at = [], [], 32
         for k in sorted(self.cells):
-            z = zlib.compress('\n'.join(self.cells[k]).encode(), 9)
+            lines = [l for l in self.cells[k] if l]  # App 讀不了空行，空的格也不寫
+            if not lines: continue
+            z = zlib.compress('\n'.join(lines).encode(), 9)
             index.append(struct.pack('>iii', k, at, len(z))); body.append(z); at += len(z)
         return struct.pack('>iiqiiq', MAGIC, VERSION, date, self.roads, len(index), at) + b''.join(body) + b''.join(index)
 
