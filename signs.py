@@ -1,7 +1,7 @@
 """道路安全提醒：標誌、紅綠燈、國道里程與休息站 → v1/signs.bin
 
 python3 signs.py prepare 下載資料夾        政府資料整理成 signs/*.tsv（高公局標誌、里程、交流道、服務區、動物）
-python3 signs.py lights roads.bin            signs/poles_*.tsv.gz（政府公布的號誌桿或號誌路口座標）對到路網的路口，存成 signs/lights_*.tsv；道路圖資換新後重做
+python3 signs.py lights roads.bin…           signs/poles_*.tsv.gz（政府公布的號誌桿或號誌路口座標）對到路網的路口，存成 signs/lights_*.tsv；道路圖資換新後重做
 python3 signs.py build [spots.tsv.gz turns.tsv.gz]  加上 roads 分支的開放街圖點，產生 v1/signs.bin 並更新 addons.json
 
 signs.bin 是 gzip 的 TSV：
@@ -191,15 +191,18 @@ def grid(points, size=50):
 def apart(p, q): return meters(p[0] / 1e5, p[1] / 1e5, q[0] / 1e5, q[1] / 1e5)
 
 
-def lights(roadsbin):
+def lights(*roadsbin):
     for f in sorted(OUT.glob('poles_*.tsv.gz')):
         rows = [l.split('\t') for l in gzip.decompress(f.read_bytes()).decode().splitlines()]
         points = [(round(float(r[0]) * 1e5), round(float(r[1]) * 1e5), *r[2:]) for r in rows]; lat = [p[0] / 1e5 for p in points]; lon = [p[1] / 1e5 for p in points]
-        at = network(roadsbin, (min(lat), min(lon), max(lat), max(lon)))
-        # 兩條以上的路相接、不在國道上的點
-        join = {q: r for q, r in at.items() if len({x[2] for x in r}) > 1 and sum(x[3] for x in r) >= 3 and not all(x[1][0] == 'M' or 't' in x[1] for x in r)}
-        big = {q: len({x[0] for x in r if x[0] and not re.search('[巷弄]$', x[0])}) for q, r in join.items()}
-        found = named(points, join, big) if len(points[0]) > 2 else poles(points, join, big)
+        found = set()
+        # App 內建的與線上的道路圖資可能差一版，兩份的點都放
+        for path in roadsbin:
+            at = network(path, (min(lat), min(lon), max(lat), max(lon)))
+            # 兩條以上的路相接、不在國道上的點
+            join = {q: r for q, r in at.items() if len({x[2] for x in r}) > 1 and sum(x[3] for x in r) >= 3 and not all(x[1][0] == 'M' or 't' in x[1] for x in r)}
+            big = {q: len({x[0] for x in r if x[0] and not re.search('[巷弄]$', x[0])}) for q, r in join.items()}
+            found |= named(points, join, big, at) if len(points[0]) > 2 else poles(points, join, big)
         (OUT / f.name.replace('poles_', 'lights_').removesuffix('.gz')).write_text(''.join(f'{a}\t{o}\n' for a, o in sorted(found)))
         print(f.name, len(points), '→', len(found))
 
@@ -211,15 +214,21 @@ def poles(points, join, big):
     return {q for q in hit if big[q] >= 2 or big[q] and not any(apart(q, p) < 50 for p in main(*q))}
 
 
-def named(points, join, big):
-    """有寫路口名稱的：名稱裡的兩條路都要對得上；對不上時只用緊鄰的大路口"""
-    near = grid(join); found = set(); plain = lambda t: t.replace('臺', '台')
-    for p in points:
-        around = [q for q in near(p[0], p[1]) if apart(p, q) <= 35]; parts = p[2].split()
-        def fits(q): return sum(any(r[0] and (plain(r[0]) in plain(t) or plain(t) in plain(r[0]) or t[-1] in '巷弄') for r in join[q]) for t in parts) >= min(2, len(parts))
-        found |= set([q for q in around if fits(q)] or [q for q in around if apart(p, q) <= 25 and big[q] >= 2])
-    return found
+def plain(t): return re.sub(r'大道|路|[(（].*?[)）]|\s', '', t.replace('臺', '台'))
 
+
+def named(points, join, big, at):
+    """有寫路口名稱的：名稱裡的兩條路都要對得上；對不上的（學校門口、巷口的行人號誌等）放在第一條路上最近的一點，再不行只用緊鄰的大路口"""
+    near, every = grid(join), grid(at); found = set()
+    for p in points:
+        around = [q for q in near(p[0], p[1]) if apart(p, q) <= 35]; parts = [plain(t) for t in p[2].split()]
+        def on(q, t): return any(r[0] and (plain(r[0]) in t or t in plain(r[0])) for r in at[q])
+        fit = {q for q in around if sum(on(q, t) or t[-1:] in '巷弄' for t in parts) >= min(2, len(parts))}
+        if not fit and parts and len(parts[0]) > 1:
+            own = [(apart(p, q) + (0 if q in join else 12), q) for q in every(p[0], p[1]) if any(r[0] and parts[0].startswith(plain(r[0])) for r in at[q])]
+            if own and min(own)[0] <= 40: fit = {min(own)[1]}
+        found |= fit or {q for q in around if apart(p, q) <= 25 and big[q] >= 2}
+    return found
 
 def build(spots=None, turns=None):
     rows = [['S', c, a, o, h, n, '', t] for name in ('freeway.tsv', 'animals.tsv') for c, a, o, h, n, t in load(name)]

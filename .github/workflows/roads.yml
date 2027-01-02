@@ -21,10 +21,16 @@ jobs:
       - run: pip install 'osmium>=4,<5'
       - name: 下載台灣地圖
         run: |
-          # 網站偶爾整個連不上，隔一陣子就好；每 5 分鐘試一次，約 50 分鐘
-          get() { curl -fsSL --retry 10 --retry-delay 300 --retry-all-errors "$@"; }
-          get -o taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
-          get https://download.geofabrik.de/asia/taiwan-latest.osm.pbf.md5 | awk '{print $1"  taiwan.osm.pbf"}' | md5sum -c
+          # 網站偶爾整個連不上：先試幾次，不行就用法國開放街圖協會每天切好的同一區；再不行隔 5 分鐘重來
+          one() {
+            curl -fsSL --retry 2 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf &&
+            curl -fsSL --retry 2 --retry-delay 20 --retry-all-errors --connect-timeout 30 https://download.geofabrik.de/asia/taiwan-latest.osm.pbf.md5 | awk '{print $1"  taiwan.osm.pbf"}' | md5sum -c
+          }
+          two() {
+            curl -fsSL --retry 2 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o taiwan.osm.pbf https://download.openstreetmap.fr/extracts/asia/taiwan-latest.osm.pbf &&
+            python3 -c "import osmium; n = sum(1 for _ in osmium.FileProcessor('taiwan.osm.pbf', osmium.osm.WAY)); print(n); assert n > 500000"
+          }
+          for i in 1 2 3 4 5 6; do one || two && exit 0; sleep 300; done; exit 1
       - name: 整理
         run: |
           curl -fsSL -o last.json https://raw.githubusercontent.com/${{ github.repository }}/roads/roads.json || rm -f last.json

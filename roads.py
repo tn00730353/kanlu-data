@@ -224,7 +224,8 @@ def main(source, out, last=None):
     rules = banned(source); turns = []
     base = osmium.io.Reader(source).header().get('osmosis_replication_timestamp')
     import datetime
-    date = int(datetime.datetime.fromisoformat(base.replace('Z', '+00:00')).timestamp() * 1000)
+    # 有的下載站沒寫資料時間，用檔案裡最後一次修改的時間
+    date = int((datetime.datetime.fromisoformat(base.replace('Z', '+00:00')) if base else max(o.timestamp for o in osmium.FileProcessor(source, osmium.osm.WAY))).timestamp() * 1000)
     pack, ways, walks, spots = Pack(), [], [], []
     # 只有道路與行人穿越道需要標籤；線形的節點由 with_locations 補上座標
     for o in osmium.FileProcessor(source).with_locations().with_filter(osmium.filter.KeyFilter('highway', 'hazard', 'traffic_sign', 'railway', 'traffic_calming')):

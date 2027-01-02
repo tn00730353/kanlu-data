@@ -93,4 +93,4 @@
 1.0.8 起的 App 才讀，寫在 `addons.json` 的 `plus`；放進 `files` 或 `more` 會讓舊版停止更新。列的格式寫在 `signs.py` 開頭。App 遇到不認得的標誌編號會略過，可以先加資料再出新版；新的列類型也會略過。
 
 - 高公局資料換新：重新下載後 `python3 signs.py prepare 下載資料夾`，再 `python3 signs.py build`。
-- 紅綠燈：新增縣市時把號誌桿座標（緯、經，可加第三欄路口名稱，兩條路以空白隔開）存成 `signs/poles_城市.tsv.gz`，執行 `python3 signs.py lights roads.bin` 再 `build`。位置必須和道路圖資的點完全相同，所以 `roads` 分支大改之後要重做。
+- 紅綠燈：新增縣市時把號誌桿座標（緯、經，可加第三欄路口名稱，兩條路以空白隔開）存成 `signs/poles_城市.tsv.gz`，執行 `python3 signs.py lights roads.bin`（App 內建與線上的版本不同時兩份都給）再 `build`。位置必須和道路圖資的點完全相同，所以 `roads` 分支大改之後要重做。
