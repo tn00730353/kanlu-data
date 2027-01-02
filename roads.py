@@ -183,33 +183,60 @@ def beside(roads, walks):
     print('人行道線', len(walks), '條，貼著道路的一側', found)
 
 
-SPOT = ('highway', 'crossing', 'hazard', 'traffic_sign', 'direction', 'traffic_signals:direction', 'traffic_sign:direction', 'animal', 'maxheight', 'maxweight')
+SPOT = ('highway', 'crossing', 'railway', 'traffic_calming', 'hazard', 'traffic_sign', 'direction', 'traffic_signals:direction', 'traffic_sign:direction', 'animal', 'maxheight', 'maxweight')
 
 
 def spot(tags, pts):
-    """紅綠燈、停車再開、讓路，以及標了危險或標誌內容的點和路段：一列一個，前面是種類"""
+    """紅綠燈、停車再開、讓路、平交道、減速丘、限高，以及標了危險或標誌內容的點和路段：一列一個，前面是種類"""
     if not pts: return []
     kind = tags.get('highway', '')
-    if kind in ('traffic_signals', 'stop', 'give_way', 'services', 'rest_area') or tags.get('crossing') == 'traffic_signals' or 'hazard' in tags or 'traffic_sign' in tags:
+    if kind in ('traffic_signals', 'stop', 'give_way', 'services', 'rest_area') or tags.get('crossing') == 'traffic_signals' or 'hazard' in tags or 'traffic_sign' in tags or tags.get('railway') == 'level_crossing' or len(pts) == 1 and 'traffic_calming' in tags or len(pts) > 1 and 'maxheight' in tags and kind.removesuffix('_link') in CLASSES:
         text = ';'.join(f'{k}={tags[k]}' for k in SPOT if k in tags).replace('\t', ' ').replace('\n', ' ')
         return ['\t'.join([text, tags.get('ref', ''), tags.get('name', ''), ' '.join(f'{a:.5f} {o:.5f}' for a, o in pts)]).replace('\n', ' ')]
     return []
 
 
+def banned(source):
+    """禁止轉向的規定：哪條路（way）在哪個路口（node）不能往哪轉"""
+    import osmium
+    rules = {}
+    for r in osmium.FileProcessor(source, osmium.osm.RELATION):
+        tags = {t.k: t.v for t in r.tags}; kind = tags.get('restriction', '') or tags.get('restriction:motorcycle', '')
+        if not tags.get('type', '').startswith('restriction') or not kind.startswith('no_'): continue
+        part = {}
+        for m in r.members: part.setdefault((m.role, m.type), []).append(m.ref)
+        if len(part.get(('from', 'w'), ())) != 1 or len(part.get(('via', 'n'), ())) != 1: continue
+        text = ';'.join(f'{k}={tags[k]}' for k in ('restriction', 'restriction:motorcycle', 'restriction:conditional', 'except', 'day_on', 'hour_on', 'hour_off') if k in tags).replace('\t', ' ').replace('\n', ' ')
+        rules.setdefault(part['from', 'w'][0], []).append((part['via', 'n'][0], text))
+    return rules
+
+
+def approach(nodes, via):
+    """沿這條路開到路口時的方向；路口在路的中間時分不出從哪邊來，回傳 None"""
+    ids = [n[0] for n in nodes]
+    if len(ids) < 2 or via not in (ids[0], ids[-1]): return None
+    a, b = (nodes[1], nodes[0]) if via == ids[0] else (nodes[-2], nodes[-1])
+    return b[1], b[2], round(math.degrees(math.atan2((b[2] - a[2]) * math.cos(math.radians(a[1])), b[1] - a[1]))) % 360
+
+
 def main(source, out, last=None):
     import osmium
+    rules = banned(source); turns = []
     base = osmium.io.Reader(source).header().get('osmosis_replication_timestamp')
     import datetime
     date = int(datetime.datetime.fromisoformat(base.replace('Z', '+00:00')).timestamp() * 1000)
     pack, ways, walks, spots = Pack(), [], [], []
     # 只有道路與行人穿越道需要標籤；線形的節點由 with_locations 補上座標
-    for o in osmium.FileProcessor(source).with_locations().with_filter(osmium.filter.KeyFilter('highway', 'hazard', 'traffic_sign')):
+    for o in osmium.FileProcessor(source).with_locations().with_filter(osmium.filter.KeyFilter('highway', 'hazard', 'traffic_sign', 'railway', 'traffic_calming')):
         tags = {t.k: t.v for t in o.tags}
         if o.is_node():
             pack.node(tags, o.location.lat, o.location.lon)
             spots += spot(tags, [(o.location.lat, o.location.lon)])
         elif o.is_way():
-            if 'hazard' in tags or 'traffic_sign' in tags: spots += spot(tags, [(n.lat, n.lon) for n in o.nodes if n.location.valid()])
+            for via, text in rules.get(o.id, ()):
+                at = approach([(n.ref, n.lat, n.lon) for n in o.nodes if n.location.valid()], via)
+                if at: turns.append(f"{text}\t{at[0]:.5f}\t{at[1]:.5f}\t{at[2]}\t{tags.get('name', '')}")
+            if 'hazard' in tags or 'traffic_sign' in tags or 'maxheight' in tags: spots += spot(tags, [(n.lat, n.lon) for n in o.nodes if n.location.valid()])
             if 'highway' not in tags: continue
             pts = [(n.lat, n.lon) for n in o.nodes if n.location.valid()]
             if tags['highway'] == 'footway' and tags.get('footway') == 'sidewalk': walks.append(pts)
@@ -229,7 +256,8 @@ def main(source, out, last=None):
     open(f'{out}/{name}', 'wb').write(data)
     # 號誌與標誌點，給 signs.py 用；App 不直接讀
     with open(f'{out}/spots.tsv.gz', 'wb') as raw, gzip.GzipFile('', 'wb', 9, raw, mtime=0) as g: g.write('\n'.join(sorted(spots)).encode())
-    print('號誌、標誌點', len(spots))
+    with open(f'{out}/turns.tsv.gz', 'wb') as raw, gzip.GzipFile('', 'wb', 9, raw, mtime=0) as g: g.write('\n'.join(sorted(turns)).encode())
+    print('號誌、標誌點', len(spots), '禁止轉向', len(turns))
     json.dump({'version': VERSION, 'date': date, 'file': name, 'sha256': sha, 'size': len(data), 'roads': pack.roads}, open(f'{out}/roads.json', 'w'), indent=1)
     print(pack.roads, '條', LIMITED[0], '條有速限', WALKS[0], '條有人行道', len(pack.cells), '格', len(data), 'bytes', base)
 
