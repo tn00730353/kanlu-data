@@ -183,7 +183,7 @@ def beside(roads, walks):
     print('人行道線', len(walks), '條，貼著道路的一側', found)
 
 
-SPOT = ('highway', 'crossing', 'railway', 'traffic_calming', 'hazard', 'traffic_sign', 'direction', 'traffic_signals:direction', 'traffic_sign:direction', 'animal', 'maxheight', 'maxweight')
+SPOT = ('highway', 'crossing', 'railway', 'traffic_calming', 'hazard', 'traffic_sign', 'direction', 'traffic_signals:direction', 'traffic_sign:direction', 'animal', 'maxheight', 'maxweight', 'rail')
 
 
 def spot(tags, pts):
@@ -211,6 +211,17 @@ def banned(source):
     return rules
 
 
+def rails(source):
+    """鐵路線上的點 → 哪一種鐵路（rail 臺鐵、tram 與 light_rail 輕軌…），平交道要分得出來"""
+    import osmium
+    kinds = {}
+    for o in osmium.FileProcessor(source, osmium.osm.WAY).with_filter(osmium.filter.KeyFilter('railway')):
+        kind = o.tags['railway']
+        for n in o.nodes:
+            if kinds.get(n.ref) != 'rail': kinds[n.ref] = kind
+    return kinds
+
+
 def approach(nodes, via):
     """沿這條路開到路口時的方向；路口在路的中間時分不出從哪邊來，回傳 None"""
     ids = [n[0] for n in nodes]
@@ -221,7 +232,7 @@ def approach(nodes, via):
 
 def main(source, out, last=None):
     import osmium
-    rules = banned(source); turns = []
+    rules = banned(source); tracks = rails(source); turns = []
     base = osmium.io.Reader(source).header().get('osmosis_replication_timestamp')
     import datetime
     # 有的下載站沒寫資料時間，用檔案裡最後一次修改的時間
@@ -232,6 +243,7 @@ def main(source, out, last=None):
         tags = {t.k: t.v for t in o.tags}
         if o.is_node():
             pack.node(tags, o.location.lat, o.location.lon)
+            if tags.get('railway') == 'level_crossing' and o.id in tracks: tags['rail'] = tracks[o.id]
             spots += spot(tags, [(o.location.lat, o.location.lon)])
         elif o.is_way():
             for via, text in rules.get(o.id, ()):

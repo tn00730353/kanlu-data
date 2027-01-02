@@ -94,3 +94,4 @@
 
 - 高公局資料換新：重新下載後 `python3 signs.py prepare 下載資料夾`，再 `python3 signs.py build`。
 - 紅綠燈：新增縣市時把號誌桿座標（緯、經，可加第三欄路口名稱，兩條路以空白隔開）存成 `signs/poles_城市.tsv.gz`，執行 `python3 signs.py lights roads.bin`（App 內建與線上的版本不同時兩份都給）再 `build`。位置必須和道路圖資的點完全相同，所以 `roads` 分支大改之後要重做。
+- 全台的紅綠燈、鐵路平交道、減速丘、停讓標誌、3.5 公尺以下的限高與禁止轉向取自 OpenStreetMap：道路圖資的工作會把點另存成 `roads` 分支的 `spots.tsv.gz` 與 `turns.tsv.gz`，下載後執行 `python3 signs.py build spots.tsv.gz turns.tsv.gz roads.bin…`，存成 `signs/lights_osm.tsv`、`signs/signs_osm.tsv`；之後不帶參數的 `build` 會沿用。輕軌路口不算平交道（看 `rail` 欄）。禁止轉向有寫時段的，App 直接顯示時段，不判斷現在是不是那個時間。

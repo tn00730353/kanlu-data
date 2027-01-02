@@ -2,7 +2,7 @@
 
 python3 signs.py prepare 下載資料夾        政府資料整理成 signs/*.tsv（高公局標誌、里程、交流道、服務區、動物）
 python3 signs.py lights roads.bin…           signs/poles_*.tsv.gz（政府公布的號誌桿或號誌路口座標）對到路網的路口，存成 signs/lights_*.tsv；道路圖資換新後重做
-python3 signs.py build [spots.tsv.gz turns.tsv.gz]  加上 roads 分支的開放街圖點，產生 v1/signs.bin 並更新 addons.json
+python3 signs.py build [spots.tsv.gz turns.tsv.gz roads.bin…]  加上 roads 分支的開放街圖點，產生 v1/signs.bin 並更新 addons.json
 
 signs.bin 是 gzip 的 TSV：
 S 編號 緯 經 方向 路線 模式 說明   標誌；方向空白為不分方向；路線只有國道才填，* 表示座標就是路網上的一點；模式 c 只有汽車、m 只有機車
@@ -230,8 +230,92 @@ def named(points, join, big, at):
         found |= fit or {q for q in around if apart(p, q) <= 25 and big[q] >= 2}
     return found
 
-def build(spots=None, turns=None):
+def lines(path):
+    """道路圖資的每一條線：座標（乘 100000）與類型，跨格重複的只算一次"""
+    import roads
+    seen = set()
+    for _, rows in roads.read(pathlib.Path(path).read_bytes()):
+        for r in rows:
+            if r in seen or r.startswith('Z\t'): continue
+            seen.add(r); p = r.split('\t'); nums = list(map(int, next(x for x in reversed(p) if ' ' in x and re.fullmatch(r'-?\d+( -?\d+)+', x)).split()))
+            a = o = 0; points = []
+            for i in range(0, len(nums), 2): a += nums[i]; o += nums[i + 1]; points.append((a, o))
+            yield points, p[2]
+
+
+def tags(text): return dict(x.split('=', 1) for x in text.split(';') if '=' in x)
+
+
+def whole(t):
+    """鐵路平交道；輕軌與已停駛的不算"""
+    return t.get('railway') == 'level_crossing' and t.get('rail') in ('rail', 'narrow_gauge', 'preserved')
+
+
+HAZARD = {'falling_rocks': 'w46', 'rock_slide': 'w46', 'landslide': 'w46', 'animal_crossing': 'w37', 'wild_animals': 'w37', 'slippery': 'w33', 'side_winds': 'w48', 'pedestrians': 'w34', 'children': 'w35', 'school_zone': 'w35', 'cyclists': 'w39', 'cliff': 'w50'}
+BANS = {'no_left_turn': 'p18', 'no_right_turn': 'p17', 'no_u_turn': 'p22', 'no_entry': 'p1'}
+NAMES = {'p18': '禁止左轉', 'p17': '禁止右轉', 'p22': '禁止迴車', 'p1': '禁止進入'}
+
+
+def hours(text):
+    """07:00 到 09:00、17:00 到 19:00 → 7–9、17–19 時"""
+    t = tags(text); raw = t.get('restriction:conditional', '') or '-'.join(t[k] for k in ('hour_on', 'hour_off') if k in t)
+    spans = [f'{int(a)}–{int(b)}' for a, am, b, bm in re.findall(r'(\d{1,2})(:\d\d)?\s*-\s*(\d{1,2})(:\d\d)?', raw)]
+    return '、'.join(spans) + ' 時' if spans else ''
+
+
+def street(spotfile, turnfile, roadsbin):
+    """開放街圖的點 → 紅綠燈（路網上的點）與標誌。位置要和道路圖資的點完全相同，App 才對得到"""
+    point = lambda t: tuple(round(float(x) * 1e5) for x in t)
+    rows = [l.split('\t') for l in gzip.decompress(pathlib.Path(spotfile).read_bytes()).decode().splitlines()]
+    want = collections.defaultdict(list); long = []
+    for text, ref, name, at in rows:
+        xy = at.split(); t = tags(text); (want[point(xy)] if len(xy) == 2 else long).append(t if len(xy) == 2 else (t, [point(xy[i:i + 2]) for i in range(0, len(xy), 2)]))
+    lights, signs, stops = set(), set(), {}
+    for path in roadsbin:
+        on = set()
+        for pts, kind in lines(path):
+            for i, q in enumerate(pts):
+                if q not in want: continue
+                on.add(q)
+                # 停讓標誌只管開往路口的那一邊；沒寫方向時，路口是離得近的那一端
+                for t in want[q]:
+                    if t.get('highway') not in ('stop', 'give_way') or len(pts) < 2: continue
+                    ahead, behind = (sum(apart(a, b) for a, b in zip(p, p[1:])) for p in (pts[i:], pts[:i + 1]))
+                    way = {'forward': 1, 'backward': -1}.get(t.get('direction', ''), 1 if 'o' in kind or ahead <= behind else -1)
+                    if (ahead if way > 0 else behind) > 60: continue
+                    a, b = (pts[i], pts[i + 1]) if i + 1 < len(pts) else (pts[i - 1], pts[i]); head = azimuth(*a, *b) if a != b else 0
+                    stops[q, t['highway']] = head if way > 0 else (head + 180) % 360
+        for q in on:
+            for t in want[q]:
+                if t.get('highway') == 'traffic_signals' or t.get('crossing') == 'traffic_signals': lights.add(q)
+                if whole(t): signs.add(('w25', *q, '', '', ''))
+                if t.get('traffic_calming') in ('bump', 'hump', 'table', 'cushion', 'yes'): signs.add(('w31', *q, '', '', ''))
+                if t.get('hazard') in HAZARD: signs.add((HAZARD[t['hazard']], *q, '', '', ''))
+    signs |= {('r1' if k == 'stop' else 'r2', *q, h, '', '') for (q, k), h in stops.items()}
+    # 有長度的路段：兩端各放一面，只給正要進去的方向看
+    for t, pts in long:
+        height = re.fullmatch(r'(\d(?:\.\d+)?)\s*m?', t.get('maxheight', '')); marks = []
+        if height and 1.5 <= float(height[1]) <= 3.5: marks.append(('l3', 'c', f'{float(height[1]):g} 公尺'))
+        if t.get('hazard') in HAZARD: marks.append((HAZARD[t['hazard']], '', ''))
+        for code, mode, text in marks:
+            for p in (pts, pts[::-1]): signs.add((code, *p[0], azimuth(*p[0], *p[1]), mode, text))
+    for l in gzip.decompress(pathlib.Path(turnfile).read_bytes()).decode().splitlines():
+        text, a, o, head, _ = l.split('\t'); t = tags(text); code = BANS.get(t.get('restriction') or t.get('restriction:motorcycle'))
+        if not code: continue
+        # 標籤值裡本身有分號（except=bus;moped），整段一起看
+        free = set(re.split('[;=]', text.partition('except=')[2])); bikes = free & {'motorcycle', 'moped', 'mofa'}; cars = 'motorcar' in free
+        if bikes and cars: continue
+        when = hours(text); mode = 'm' if cars or 'restriction' not in t else 'c' if bikes else ''
+        signs.add((code, *point((a, o)), int(head), mode, f'{NAMES[code]} {when}' if when else ''))
+    return lights, signs
+
+
+def build(spots=None, turns=None, *roadsbin):
     rows = [['S', c, a, o, h, n, '', t] for name in ('freeway.tsv', 'animals.tsv') for c, a, o, h, n, t in load(name)]
+    if spots:
+        found, signs = street(spots, turns, roadsbin)
+        write('lights_osm.tsv', sorted(found)); write('signs_osm.tsv', sorted(signs, key=str))
+    rows += [['S', c, f'{int(a) / 1e5:.5f}', f'{int(o) / 1e5:.5f}', h, '*', m, t] for c, a, o, h, m, t in load('signs_osm.tsv')]
     lights = {tuple(r) for f in sorted(OUT.glob('lights_*.tsv')) for r in load(f.name)}
     rows += [['T', a, o] for a, o in sorted(lights, key=lambda p: (int(p[0]), int(p[1])))]
     rows += [['K', *r] for r in load('km.tsv')] + [['X', *r] for r in load('interchange.tsv')] + [['R', *r] for r in load('rest.tsv')]
