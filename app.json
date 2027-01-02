@@ -1,12 +1,13 @@
 {
- "versionCode": 76,
- "versionName": "1.0.5",
- "file": "kualo-1.0.5.apk",
- "size": 50971291,
- "sha256": "1c4d7857bac97ec509be462e599c40e3ad1b480d810356a9dc7e815560f59150",
+ "versionCode": 78,
+ "versionName": "1.0.7",
+ "file": "kualo-1.0.7.apk",
+ "size": 51581571,
+ "sha256": "86227ca6da6ffca723544a69fe1e1057ed0701c493c6486adccf113af3e521c4",
  "notes": [
-  "支援 Android 16 的即時動態，包括三星 Now Bar",
-  "小米超級島和手環同步維持不變",
-  "從 3.16 以前的舊版過來，要到 kualo.pages.dev 重新下載安裝，再移除舊的看路"
+  "行駛頁和「前方」清單加上即時路況（事故、施工、障礙物等）",
+  "機車模式的車道不再跑到國道上",
+  "同一支測速照相不會跳兩次",
+  "紅綠燈、測速照相換新圖標"
  ]
 }
